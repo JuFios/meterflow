@@ -13,7 +13,7 @@ rates them against plans, generates monthly invoices and notifies tenants throug
 
     docker compose up --build        # web :3000, api :3001, postgres :5432
 
-A one-shot `migrate` service applies the database migrations before the API starts.
+A one-shot `migrate` service applies the database migrations, gives the service roles their logins and inserts the demo data before the API starts. The API connects as `meterflow_app` and the webhook dispatcher as `meterflow_worker`; neither can bypass row-level security, so every statement on tenant data runs in a transaction scoped to one tenant.
 
 or locally:
 
@@ -259,6 +259,9 @@ Existing tests changed in this repository, and why:
 - `apps/api/test/integration/baseline.spec.ts` – now applies only the baseline migration, so it keeps checking the starter schema after later migrations change it; its test "runs the starter code unchanged on the migrated schema" is removed because the starter code it ran has since been fixed.
 - `packages/billing-core/test/period.spec.ts` – the `try/catch` around the assertion of "excludes the next period start from the current period" is removed; it made the test pass regardless of the result (found issue 2).
 - `apps/api/test/events.spec.ts` – the mocked database now also answers the customer lookup that ingestion makes before writing (found issue 10); test names and assertions are unchanged.
+- `apps/api/test/events.spec.ts` – the mocked database is now passed as `withTenant(tenantId, fn)` instead of a raw pool, because services no longer reach the pool; test names and assertions are unchanged.
+- `apps/api/test/integration/harness.spec.ts` – "asDb exposes the pool through the Db type" is replaced by a test that the harness's application and worker connections run as their roles, because `asDb` is gone: the API's `Db` no longer exposes a pool.
+- `apps/api/test/integration/money.spec.ts`, `billing-periods.spec.ts` – the services under test get the test database's application-role connection (`db.app`) instead of a wrapped owner pool; assertions are unchanged.
 
 ## Checks
 

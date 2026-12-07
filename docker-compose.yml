@@ -10,8 +10,9 @@ services:
     command: ["node", "apps/api/dist/migrate"]
     environment:
       MIGRATION_DATABASE_URL: "postgres://meterflow:meterflow@postgres:5432/meterflow"
-      DATABASE_URL: "postgres://meterflow:meterflow@postgres:5432/meterflow"
+      DATABASE_URL: "postgres://meterflow_app:meterflow_app@postgres:5432/meterflow"
       WORKER_DATABASE_URL: "postgres://meterflow_worker:meterflow_worker@postgres:5432/meterflow"
+      SEED_DEMO: "true"
     depends_on: { postgres: { condition: service_healthy } }
     restart: "no"
   api:
@@ -19,8 +20,8 @@ services:
     build: { context: ., dockerfile: apps/api/Dockerfile }
     environment:
       PORT: 3001
-      DATABASE_URL: postgres://meterflow:meterflow@postgres:5432/meterflow
-      SEED_DEMO: "true"
+      DATABASE_URL: postgres://meterflow_app:meterflow_app@postgres:5432/meterflow
+      WORKER_DATABASE_URL: postgres://meterflow_worker:meterflow_worker@postgres:5432/meterflow
     depends_on: { postgres: { condition: service_healthy }, migrate: { condition: service_completed_successfully } }
     ports: ["3001:3001"]
   web:

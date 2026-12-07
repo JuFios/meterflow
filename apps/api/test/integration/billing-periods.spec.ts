@@ -1,7 +1,7 @@
 import { EventsService } from '../../src/events.service';
 import { InvoiceService } from '../../src/invoice.service';
 import { DEMO, seedDemo } from '../../src/seed';
-import { TestDatabase, asDb, createTestDatabase } from './support/test-db';
+import { TestDatabase, createTestDatabase } from './support/test-db';
 
 const utc = (iso: string) => new Date(`${iso}T00:00:00Z`);
 
@@ -12,7 +12,7 @@ describe('billing period boundaries', () => {
   beforeEach(async () => {
     db = await createTestDatabase();
     await seedDemo(db.pool);
-    events = new EventsService(asDb(db.pool));
+    events = new EventsService(db.app);
   });
 
   afterEach(async () => {
@@ -55,7 +55,7 @@ describe('billing period boundaries', () => {
       },
     ]);
 
-    await new InvoiceService(asDb(db.pool), events).run(DEMO.acme, '2026-11');
+    await new InvoiceService(db.app, events).run(DEMO.acme, '2026-11');
 
     const { rows } = await db.pool.query<{ description: string; quantity: string }>(
       `SELECT l.description, l.quantity::text AS quantity

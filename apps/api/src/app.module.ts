@@ -2,11 +2,13 @@ import { Controller, Get, MiddlewareConsumer, Module, NestModule } from '@nestjs
 import { ApiController } from './api.controller';
 import { ApiKeysService } from './api-keys.service';
 import { ApiKeyGuard } from './auth';
+import { CustomersService } from './customers.service';
 import { Db } from './db';
 import { EventsService } from './events.service';
 import { InvoiceService } from './invoice.service';
 import { RequestLogMiddleware } from './request-log.middleware';
 import { WebhooksService } from './webhooks.service';
+import { WorkerDb } from './worker-db';
 
 @Controller('health')
 class HealthController {
@@ -18,7 +20,16 @@ class HealthController {
 
 @Module({
   controllers: [ApiController, HealthController],
-  providers: [Db, ApiKeysService, ApiKeyGuard, EventsService, InvoiceService, WebhooksService],
+  providers: [
+    { provide: Db, useFactory: () => Db.connect() },
+    { provide: WorkerDb, useFactory: () => WorkerDb.connect() },
+    ApiKeysService,
+    ApiKeyGuard,
+    CustomersService,
+    EventsService,
+    InvoiceService,
+    WebhooksService,
+  ],
 })
 export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer): void {

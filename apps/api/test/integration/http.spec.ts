@@ -34,4 +34,15 @@ describe('API over HTTP', () => {
     expect(res.status).toBe(200);
     expect(res.body).toEqual([{ id: DEMO.acmeCustomer, name: 'Acme Rockets' }]);
   });
+
+  it('the API runs as the application role', async () => {
+    await api.request('GET', '/v1/customers', { key: DEMO_KEYS.acme });
+    const { rows } = await db.pool.query<{ usename: string }>(
+      'SELECT DISTINCT usename FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()',
+      [db.name],
+    );
+    const users = rows.map((r) => r.usename);
+    expect(users).toContain('meterflow_app');
+    expect(users).not.toContain('meterflow');
+  });
 });

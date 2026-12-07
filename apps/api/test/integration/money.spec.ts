@@ -3,7 +3,7 @@ import { PlanDefinitionError } from '@meterflow/billing-core';
 import { EventsService } from '../../src/events.service';
 import { InvoiceService } from '../../src/invoice.service';
 import { DEMO, seedDemo } from '../../src/seed';
-import { TestDatabase, asDb, createTestDatabase } from './support/test-db';
+import { TestDatabase, createTestDatabase } from './support/test-db';
 
 const utc = (day: string) => new Date(`${day}T00:00:00Z`);
 
@@ -14,7 +14,7 @@ describe('money and quantities', () => {
   beforeEach(async () => {
     db = await createTestDatabase();
     await seedDemo(db.pool);
-    events = new EventsService(asDb(db.pool));
+    events = new EventsService(db.app);
     await events.ingest(DEMO.acme, [
       {
         idempotencyKey: 'storage-1',
@@ -89,7 +89,7 @@ describe('money and quantities', () => {
   });
 
   it('stores the exact quantity on the invoice line', async () => {
-    await new InvoiceService(asDb(db.pool), events).run(DEMO.acme, '2026-11');
+    await new InvoiceService(db.app, events).run(DEMO.acme, '2026-11');
 
     const { rows } = await db.pool.query<{ quantity: string; amount_cents: string }>(
       `SELECT l.quantity::text AS quantity, l.amount_cents::text AS amount_cents
@@ -113,7 +113,7 @@ describe('money and quantities', () => {
       [DEMO.acme, broken],
     );
 
-    await expect(new InvoiceService(asDb(db.pool), events).run(DEMO.acme, '2026-11')).rejects.toThrow(
+    await expect(new InvoiceService(db.app, events).run(DEMO.acme, '2026-11')).rejects.toThrow(
       /meters\.seats\.unitPrice/,
     );
 
@@ -131,7 +131,7 @@ describe('money and quantities', () => {
       [DEMO.acme],
     );
 
-    await expect(new InvoiceService(asDb(db.pool), events).run(DEMO.acme, '2026-11')).rejects.toThrow(
+    await expect(new InvoiceService(db.app, events).run(DEMO.acme, '2026-11')).rejects.toThrow(
       PlanDefinitionError,
     );
 

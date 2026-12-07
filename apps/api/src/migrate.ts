@@ -1,6 +1,7 @@
 import { Pool } from 'pg';
 import { migrate } from './migrations/runner';
 import { assertServiceRolesRestricted, configureRoleLogins } from './migrations/roles';
+import { seedDemo } from './seed';
 
 async function main(): Promise<void> {
   const url = process.env.MIGRATION_DATABASE_URL;
@@ -20,6 +21,11 @@ async function main(): Promise<void> {
     }
     await assertServiceRolesRestricted(pool);
     await configureRoleLogins(pool, { app: process.env.DATABASE_URL, worker: process.env.WORKER_DATABASE_URL });
+    if (process.env.SEED_DEMO === 'true') {
+      await seedDemo(pool);
+      // eslint-disable-next-line no-console
+      console.log('demo data seeded');
+    }
   } catch (err) {
     // eslint-disable-next-line no-console
     // Connection failures surface as an AggregateError with an empty message; fall back to its code.

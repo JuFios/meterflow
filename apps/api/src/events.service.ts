@@ -39,26 +39,32 @@ export class EventsService {
       const id = (item as Partial<UsageEvent> | null)?.customerId;
       if (typeof id === 'string' && STRICT_UUID.test(id)) candidateIds.add(id.toLowerCase());
     }
-    const known = await this.db.pool.query<{ id: string }>(
-      `SELECT id FROM customers WHERE tenant_id = $1 AND id = ANY($2::uuid[])`,
-      [tenantId, [...candidateIds]],
+    const known = await this.db.withTenant(tenantId, (q) =>
+      q.query<{ id: string }>(`SELECT id FROM customers WHERE tenant_id = $1 AND id = ANY($2::uuid[])`, [
+        tenantId,
+        [...candidateIds],
+      ]),
     );
     const knownIds = new Set(known.rows.map((r) => r.id.toLowerCase()));
     for (let i = 0; i < raw.length; i++) {
       const e = validate(raw[i] as Partial<UsageEvent>, i);
       if (!knownIds.has(e.customerId.toLowerCase())) throw new BadRequestException(`events[${i}]: unknown customer`);
-      const existing = await this.db.pool.query(
-        `SELECT 1 FROM usage_events WHERE tenant_id = $1 AND idempotency_key = $2`,
-        [tenantId, e.idempotencyKey],
+      const existing = await this.db.withTenant(tenantId, (q) =>
+        q.query(`SELECT 1 FROM usage_events WHERE tenant_id = $1 AND idempotency_key = $2`, [
+          tenantId,
+          e.idempotencyKey,
+        ]),
       );
       if (existing.rowCount) {
         duplicates++;
         continue;
       }
-      await this.db.pool.query(
-        `INSERT INTO usage_events (tenant_id, idempotency_key, customer_id, meter, quantity, occurred_at)
-         VALUES ($1, $2, $3, $4, $5, $6)`,
-        [tenantId, e.idempotencyKey, e.customerId, e.meter, String(e.quantity), e.occurredAt],
+      await this.db.withTenant(tenantId, (q) =>
+        q.query(
+          `INSERT INTO usage_events (tenant_id, idempotency_key, customer_id, meter, quantity, occurred_at)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [tenantId, e.idempotencyKey, e.customerId, e.meter, String(e.quantity), e.occurredAt],
+        ),
       );
       accepted++;
     }
@@ -66,11 +72,13 @@ export class EventsService {
   }
 
   async usage(tenantId: string, customerId: string, from: Date, to: Date): Promise<Record<string, DecimalString>> {
-    const { rows } = await this.db.pool.query<{ meter: string; quantity: string }>(
-      `SELECT meter, trim_scale(sum(quantity))::text AS quantity FROM usage_events
-        WHERE tenant_id = $1 AND customer_id = $2 AND occurred_at >= $3 AND occurred_at < $4
-        GROUP BY meter`,
-      [tenantId, customerId, from, to],
+    const { rows } = await this.db.withTenant(tenantId, (q) =>
+      q.query<{ meter: string; quantity: string }>(
+        `SELECT meter, trim_scale(sum(quantity))::text AS quantity FROM usage_events
+          WHERE tenant_id = $1 AND customer_id = $2 AND occurred_at >= $3 AND occurred_at < $4
+          GROUP BY meter`,
+        [tenantId, customerId, from, to],
+      ),
     );
     return Object.fromEntries(rows.map((r) => [r.meter, r.quantity]));
   }

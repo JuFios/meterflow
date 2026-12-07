@@ -3,6 +3,7 @@ import { existsSync } from 'fs';
 import { resolve } from 'path';
 import { Client, Pool } from 'pg';
 import { Db } from '../../../src/db';
+import { WorkerDb } from '../../../src/worker-db';
 import { processTimeZone } from '../../support/time-zone';
 
 export { processTimeZone };
@@ -48,7 +49,12 @@ export function roleUrl(dbName: string, role: 'app' | 'worker'): string {
 export interface TestDatabase {
   name: string;
   url: string;
+  /** Owner connection: for seeding and assertions. */
   pool: Pool;
+  /** The API's connection, as the application role. */
+  app: Db;
+  /** The dispatcher's connection, as the worker role. */
+  worker: WorkerDb;
   drop(): Promise<void>;
 }
 
@@ -95,22 +101,25 @@ export async function createTestDatabase(opts: { migrated?: boolean } = {}): Pro
   const u = new URL(ADMIN_URL);
   u.pathname = `/${name}`;
   const url = u.toString();
-  const pool = new Pool({ connectionString: url, options: `-c TimeZone=${processTimeZone()}`, max: 10 });
+  const options = `-c TimeZone=${processTimeZone()}`;
+  const pool = new Pool({ connectionString: url, options, max: 10 });
+  const app = new Db(new Pool({ connectionString: roleUrl(name, 'app'), options, max: 10 }));
+  const worker = new WorkerDb(new Pool({ connectionString: roleUrl(name, 'worker'), options, max: 5 }));
 
   let dropped = false;
   return {
     name,
     url,
     pool,
+    app,
+    worker,
     async drop() {
       if (dropped) return;
       dropped = true;
+      await app.close();
+      await worker.close();
       await pool.end();
       await withAdminClient((c) => c.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`));
     },
   };
-}
-
-export function asDb(pool: Pool): Db {
-  return Object.assign(Object.create(Db.prototype), { pool }) as Db;
 }

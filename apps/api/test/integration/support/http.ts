@@ -2,8 +2,10 @@ import { ConsoleLogger, INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type { AddressInfo } from 'net';
 import { AppModule } from '../../../src/app.module';
+import { Pool } from 'pg';
 import { Db } from '../../../src/db';
-import { TestDatabase, asDb } from './test-db';
+import { WorkerDb } from '../../../src/worker-db';
+import { TestDatabase, processTimeZone, roleUrl } from './test-db';
 
 export interface HttpResult {
   status: number;
@@ -29,11 +31,10 @@ export interface TestApi {
  * `logs: true` replaces Nest's testing logger, which drops log and warn lines, with the console logger.
  */
 export async function startTestApi(db: TestDatabase, opts: { logs?: boolean } = {}): Promise<TestApi> {
-  // The test database owns the pool: the API must neither seed it nor end it.
-  const testDb: Db = Object.assign(asDb(db.pool), {
-    onModuleInit: async () => undefined,
-    onModuleDestroy: async () => undefined,
-  });
+  // Each API instance gets its own pools, as the application and worker roles; the API closes them on shutdown.
+  const options = `-c TimeZone=${processTimeZone()}`;
+  const appDb = () => new Db(new Pool({ connectionString: roleUrl(db.name, 'app'), options }));
+  const workerDb = () => new WorkerDb(new Pool({ connectionString: roleUrl(db.name, 'worker'), options }));
 
   // The starter dispatcher polls on a timer; keep it from firing while a test runs.
   const previousInterval = process.env.DISPATCH_INTERVAL_MS;
@@ -41,7 +42,10 @@ export async function startTestApi(db: TestDatabase, opts: { logs?: boolean } = 
 
   let app: INestApplication | undefined;
   try {
-    const builder = Test.createTestingModule({ imports: [AppModule] }).overrideProvider(Db).useValue(testDb);
+    const builder = Test.createTestingModule({ imports: [AppModule] }).overrideProvider(Db)
+      .useFactory({ factory: appDb })
+      .overrideProvider(WorkerDb)
+      .useFactory({ factory: workerDb });
     if (opts.logs) builder.setLogger(new ConsoleLogger());
     const moduleRef = await builder.compile();
     app = moduleRef.createNestApplication();

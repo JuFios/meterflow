@@ -12,7 +12,7 @@ BEGIN
         ('00000000-0000-4000-8000-00000000a000', '00000000-0000-4000-8000-00000000b000')) <> 2
      OR (SELECT count(*) FROM plans WHERE id = 'starter' AND tenant_id IN
         ('00000000-0000-4000-8000-00000000a000', '00000000-0000-4000-8000-00000000b000')) <> 2 THEN
-    RAISE EXCEPTION 'run the API once with SEED_DEMO=true first';
+    RAISE EXCEPTION 'run npm run migrate (or the compose migrate service) with SEED_DEMO=true first';
   END IF;
   -- Only a fresh database (demo seed only) gives the documented data shape.
   IF EXISTS (SELECT 1 FROM usage_events) OR (SELECT count(*) FROM customers) <> 2 THEN

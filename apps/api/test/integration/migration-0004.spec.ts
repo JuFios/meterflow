@@ -4,7 +4,7 @@ import { ApiKeysService } from '../../src/api-keys.service';
 import { migrate } from '../../src/migrations/runner';
 import { DEMO } from '../../src/seed';
 import { migrationsDirUpTo } from './support/migrations-dir';
-import { TestDatabase, asDb, createTestDatabase } from './support/test-db';
+import { TestDatabase, createTestDatabase } from './support/test-db';
 
 const sha256hex = (value: string) => createHash('sha256').update(value).digest('hex');
 
@@ -30,7 +30,7 @@ describe('migration 0004: api keys', () => {
 
     await migrate(db.pool);
 
-    const service = new ApiKeysService(asDb(db.pool));
+    const service = new ApiKeysService(db.app);
     await expect(service.authenticate('mk_acme_demo')).resolves.toBe(DEMO.acme);
     await expect(service.authenticate('mk_acme_demoX')).resolves.toBeNull();
     const keys = await service.list(DEMO.acme);

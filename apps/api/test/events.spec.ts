@@ -6,7 +6,7 @@ const valid = { idempotencyKey: 'k1', customerId: CUSTOMER, meter: 'api_calls', 
 
 describe('EventsService.ingest', () => {
   it('rejects events with a non-positive quantity', async () => {
-    const svc = new EventsService({ pool: { query: jest.fn(async () => ({ rows: [{ id: CUSTOMER }], rowCount: 1 })) } } as never);
+    const svc = new EventsService({ withTenant: (_t: string, fn: (q: unknown) => unknown) => fn({ query: jest.fn(async () => ({ rows: [{ id: CUSTOMER }], rowCount: 1 })) }) } as never);
     await expect(svc.ingest('t', [{ ...valid, quantity: 0 }])).rejects.toBeInstanceOf(BadRequestException);
   });
 
@@ -18,7 +18,7 @@ describe('EventsService.ingest', () => {
       rows.push(params[1]);
       return { rowCount: 1 };
     });
-    const svc = new EventsService({ pool: { query } } as never);
+    const svc = new EventsService({ withTenant: (_t: string, fn: (q: unknown) => unknown) => fn({ query }) } as never);
     await svc.ingest('t', [valid]);
     await svc.ingest('t', [valid]);
     expect(rows).toHaveLength(1);

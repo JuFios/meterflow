@@ -1,31 +1,108 @@
-import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { OnModuleDestroy } from '@nestjs/common';
 import { Pool, PoolClient } from 'pg';
-import { seedDemo } from './seed';
 
-@Injectable()
-export class Db implements OnModuleInit, OnModuleDestroy {
-  readonly pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 20 });
+/** What code running inside a tenant transaction may do: run statements, nothing else. */
+export type Queryable = Pick<PoolClient, 'query'>;
 
-  async onModuleInit(): Promise<void> {
-    if (process.env.SEED_DEMO === 'true') await seedDemo(this.pool);
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Runs `fn` in one transaction whose row-level security scope is `tenantId`.
+ * The setting is transaction-local (`set_config(..., true)`), so it ends with COMMIT or ROLLBACK and never
+ * survives on the pooled connection. A connection whose ROLLBACK failed is destroyed instead of being reused.
+ */
+export async function inTenantTransaction<T>(
+  pool: Pool,
+  tenantId: string,
+  fn: (q: Queryable) => Promise<T>,
+): Promise<T> {
+  if (typeof tenantId !== 'string' || !UUID.test(tenantId)) throw new Error('tenant id must be a UUID');
+  const client = await pool.connect();
+  let broken: Error | undefined;
+  try {
+    await client.query('BEGIN');
+    await client.query(`SELECT set_config('app.tenant_id', $1, true)`, [tenantId]);
+    const result = await fn(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    await client.query('ROLLBACK').catch((rollbackErr: Error) => {
+      broken = rollbackErr;
+    });
+    throw err;
+  } finally {
+    client.release(broken);
+  }
+}
+
+/**
+ * Opens a pool from a connection URL in the environment and refuses it if its role is a superuser or has
+ * BYPASSRLS: row-level security would not apply to it, so the database's line of tenant isolation would be
+ * silently off (for example with an old configuration that still points at the schema owner).
+ */
+export async function connectFromEnv(variable: string, max: number): Promise<Pool> {
+  const connectionString = process.env[variable];
+  if (!connectionString) throw new Error(`${variable} is not set`);
+  const pool = new Pool({ connectionString, max });
+  try {
+    await assertRowSecurityApplies(pool, variable);
+  } catch (err) {
+    await pool.end();
+    throw err;
+  }
+  return pool;
+}
+
+/**
+ * Refuses a connection whose role is a superuser or has BYPASSRLS, or is a member of such a role (it could
+ * `SET ROLE` to it). `pg_has_role(..., 'MEMBER')` is true for the role itself and for indirect membership.
+ */
+export async function assertRowSecurityApplies(pool: Pool, variable: string): Promise<void> {
+  const { rows } = await pool.query<{ bypass: boolean }>(
+    `SELECT EXISTS (SELECT 1 FROM pg_roles r
+                     WHERE (r.rolsuper OR r.rolbypassrls) AND pg_has_role(current_user, r.oid, 'MEMBER')) AS bypass`,
+  );
+  if (rows[0]?.bypass !== false) {
+    throw new Error(`${variable} connects as a role that bypasses row-level security; use the service role`);
+  }
+}
+
+/**
+ * The API's connection, as the application role. Every statement on tenant data runs through `withTenant`;
+ * the pool itself is not exposed, so no query can run without a tenant scope.
+ */
+export class Db implements OnModuleDestroy {
+  private closed = false;
+
+  constructor(private readonly pool: Pool) {}
+
+  static async connect(): Promise<Db> {
+    return new Db(await connectFromEnv('DATABASE_URL', 20));
   }
 
-  async onModuleDestroy(): Promise<void> {
+  withTenant<T>(tenantId: string, fn: (q: Queryable) => Promise<T>): Promise<T> {
+    return inTenantTransaction(this.pool, tenantId, fn);
+  }
+
+  /**
+   * Finds an active API key by id before the tenant is known. The application role cannot read key hashes;
+   * `api_key_lookup` is a SECURITY DEFINER function that returns only the tenant and hash of an active key.
+   */
+  async lookupApiKey(id: string): Promise<{ tenantId: string; secretHash: Buffer } | null> {
+    const { rows } = await this.pool.query<{ tenant_id: string; secret_hash: Buffer }>(
+      `SELECT tenant_id, secret_hash FROM api_key_lookup($1)`,
+      [id],
+    );
+    return rows.length === 0 ? null : { tenantId: rows[0].tenant_id, secretHash: rows[0].secret_hash };
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
     await this.pool.end();
   }
 
-  async tx<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
-    const client = await this.pool.connect();
-    try {
-      await client.query('BEGIN');
-      const result = await fn(client);
-      await client.query('COMMIT');
-      return result;
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
-    } finally {
-      client.release();
-    }
+  onModuleDestroy(): Promise<void> {
+    return this.close();
   }
 }

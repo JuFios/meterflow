@@ -1,17 +1,16 @@
 import { BadRequestException, Body, Controller, Get, HttpCode, Param, ParseIntPipe, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiKeysService } from './api-keys.service';
 import { ApiKeyGuard, type TenantRequest } from './auth';
-import { Db } from './db';
+import { CustomersService } from './customers.service';
 import { EventsService } from './events.service';
 import { InvoiceService } from './invoice.service';
 import { WebhooksService } from './webhooks.service';
-import { randomUUID } from 'crypto';
 
 @Controller('v1')
 @UseGuards(ApiKeyGuard)
 export class ApiController {
   constructor(
-    private readonly db: Db,
+    private readonly customersService: CustomersService,
     private readonly events: EventsService,
     private readonly invoices: InvoiceService,
     private readonly webhooks: WebhooksService,
@@ -26,16 +25,13 @@ export class ApiController {
 
   @Get('customers')
   async customers(@Req() req: TenantRequest) {
-    const { rows } = await this.db.pool.query(`SELECT id, name FROM customers WHERE tenant_id = $1 ORDER BY created_at`, [req.tenantId]);
-    return rows;
+    return this.customersService.list(req.tenantId);
   }
 
   @Post('customers')
   async createCustomer(@Req() req: TenantRequest, @Body() body: { name?: string }) {
     if (typeof body?.name !== 'string' || !body.name) throw new BadRequestException('name required');
-    const id = randomUUID();
-    await this.db.pool.query(`INSERT INTO customers (id, tenant_id, name) VALUES ($1, $2, $3)`, [id, req.tenantId, body.name]);
-    return { id, name: body.name };
+    return this.customersService.create(req.tenantId, body.name);
   }
 
   @Get('customers/:id/usage')

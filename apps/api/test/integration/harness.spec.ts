@@ -1,6 +1,6 @@
 import { Pool } from 'pg';
-import { Db } from '../../src/db';
-import { ADMIN_URL, TestDatabase, asDb, createTestDatabase, processTimeZone } from './support/test-db';
+import { DEMO } from '../../src/seed';
+import { ADMIN_URL, TestDatabase, createTestDatabase, processTimeZone } from './support/test-db';
 
 describe('integration test harness', () => {
   it('creates an isolated database per call', async () => {
@@ -54,12 +54,13 @@ describe('integration test harness', () => {
     await expect(db.drop()).resolves.toBeUndefined();
   });
 
-  it('asDb exposes the pool through the Db type', async () => {
+  it('gives each test database application and worker connections that run as their roles', async () => {
     const db = await createTestDatabase();
     try {
-      const wrapped = asDb(db.pool);
-      expect(wrapped.pool).toBe(db.pool);
-      expect(wrapped).toBeInstanceOf(Db);
+      const app = await db.app.withTenant(DEMO.acme, (q) => q.query('SELECT current_user'));
+      expect(app.rows[0].current_user).toBe('meterflow_app');
+      const worker = await db.worker.queue('SELECT current_user');
+      expect(worker.rows[0].current_user).toBe('meterflow_worker');
     } finally {
       await db.drop();
     }

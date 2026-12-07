@@ -1,0 +1,140 @@
+import { randomBytes } from 'crypto';
+import { Pool } from 'pg';
+import { parseApiKey } from '../../src/api-key';
+import { Db, assertRowSecurityApplies } from '../../src/db';
+import { DEMO, DEMO_KEYS, seedDemo } from '../../src/seed';
+import { TestDatabase, createTestDatabase, roleUrl } from './support/test-db';
+
+describe('tenant-scoped database access', () => {
+  let db: TestDatabase;
+
+  beforeEach(async () => {
+    db = await createTestDatabase();
+    await seedDemo(db.pool);
+  });
+
+  afterEach(async () => {
+    await db.drop();
+  });
+
+  function singleConnection(): { pool: Pool; scoped: Db } {
+    const pool = new Pool({ connectionString: roleUrl(db.name, 'app'), max: 1 });
+    return { pool, scoped: new Db(pool) };
+  }
+
+  it('a tenant setting does not survive on a pooled connection after a failed transaction', async () => {
+    const { pool, scoped } = singleConnection();
+    try {
+      await expect(
+        scoped.withTenant(DEMO.acme, async (q) => {
+          await q.query('SELECT 1');
+          throw new Error('boom');
+        }),
+      ).rejects.toThrow('boom');
+      const setting = await pool.query<{ t: string | null }>(`SELECT current_setting('app.tenant_id', true) AS t`);
+      expect(setting.rows[0].t || null).toBeNull();
+      const customers = await pool.query<{ n: number }>('SELECT count(*)::int AS n FROM customers');
+      expect(customers.rows[0].n).toBe(0);
+    } finally {
+      await scoped.close();
+    }
+  });
+
+  it('each transaction sees only its own tenant on a reused connection', async () => {
+    const { pool, scoped } = singleConnection();
+    try {
+      const acme = await scoped.withTenant(DEMO.acme, (q) => q.query('SELECT tenant_id FROM customers'));
+      expect(acme.rows.length).toBeGreaterThan(0);
+      expect(new Set(acme.rows.map((r) => r.tenant_id))).toEqual(new Set([DEMO.acme]));
+      const globex = await scoped.withTenant(DEMO.globex, (q) => q.query('SELECT tenant_id FROM customers'));
+      expect(globex.rows.length).toBeGreaterThan(0);
+      expect(new Set(globex.rows.map((r) => r.tenant_id))).toEqual(new Set([DEMO.globex]));
+      const bare = await pool.query('SELECT tenant_id FROM customers');
+      expect(bare.rows).toHaveLength(0);
+    } finally {
+      await scoped.close();
+    }
+  });
+
+  it('rejects a tenant id that is not a UUID before running SQL', async () => {
+    const pool = { connect: jest.fn(), query: jest.fn() };
+    const scoped = new Db(pool as never);
+    const fn = jest.fn();
+    for (const bad of ['not-a-uuid', '', "x' OR true"]) {
+      await expect(scoped.withTenant(bad, fn)).rejects.toThrow();
+    }
+    expect(pool.connect).not.toHaveBeenCalled();
+    expect(pool.query).not.toHaveBeenCalled();
+    expect(fn).not.toHaveBeenCalled();
+  });
+
+  it('rolls back and rethrows when the callback throws', async () => {
+    const id = '00000000-0000-4000-8000-00000000a0ff';
+    await expect(
+      db.app.withTenant(DEMO.acme, async (q) => {
+        await q.query(`INSERT INTO customers (id, tenant_id, name) VALUES ($1, $2, 'Ghost')`, [id, DEMO.acme]);
+        throw new Error('abort');
+      }),
+    ).rejects.toThrow('abort');
+    const { rows } = await db.pool.query('SELECT 1 FROM customers WHERE id = $1', [id]);
+    expect(rows).toHaveLength(0);
+  });
+
+  it('looks up an active key of any tenant without a tenant scope', async () => {
+    const found = await db.app.lookupApiKey(parseApiKey(DEMO_KEYS.globex)!.id);
+    expect(found?.tenantId).toBe(DEMO.globex);
+    expect(found?.secretHash).toEqual(parseApiKey(DEMO_KEYS.globex)!.secretHash);
+    await expect(db.app.lookupApiKey('ffffffffffff0000')).resolves.toBeNull();
+  });
+
+  it('refuses a connection whose role bypasses row-level security', async () => {
+    const owner = new Pool({ connectionString: db.url, max: 1 });
+    const app = new Pool({ connectionString: roleUrl(db.name, 'app'), max: 1 });
+    try {
+      await expect(assertRowSecurityApplies(owner, 'DATABASE_URL')).rejects.toThrow(
+        'DATABASE_URL connects as a role that bypasses row-level security',
+      );
+      await expect(assertRowSecurityApplies(app, 'DATABASE_URL')).resolves.toBeUndefined();
+    } finally {
+      await owner.end();
+      await app.end();
+    }
+  });
+
+  it('refuses a role that can switch to a role bypassing row-level security', async () => {
+    const owner = new Pool({ connectionString: db.url, max: 1 });
+    const suffix = randomBytes(4).toString('hex');
+    const bypass = `mf_test_bypass_${suffix}`;
+    const member = `mf_test_member_${suffix}`;
+    const plain = `mf_test_plain_${suffix}`;
+    try {
+      await owner.query(`CREATE ROLE "${bypass}" NOLOGIN BYPASSRLS`);
+      await owner.query(`CREATE ROLE "${member}" NOLOGIN`);
+      await owner.query(`CREATE ROLE "${plain}" NOLOGIN`);
+      await owner.query(`GRANT "${bypass}" TO "${member}"`);
+      // One connection: SET ROLE changes current_user exactly as a login as that role would.
+      await owner.query(`SET ROLE "${member}"`);
+      await expect(assertRowSecurityApplies(owner, 'DATABASE_URL')).rejects.toThrow('bypasses row-level security');
+      await owner.query(`SET ROLE "${plain}"`);
+      await expect(assertRowSecurityApplies(owner, 'DATABASE_URL')).resolves.toBeUndefined();
+    } finally {
+      await owner.query('RESET ROLE');
+      for (const role of [member, plain, bypass]) await owner.query(`DROP ROLE IF EXISTS "${role}"`);
+      await owner.end();
+    }
+  });
+
+  it('the API connection refuses the schema owner at start-up', async () => {
+    const previous = process.env.DATABASE_URL;
+    try {
+      process.env.DATABASE_URL = db.url;
+      await expect(Db.connect()).rejects.toThrow('bypasses row-level security');
+      process.env.DATABASE_URL = roleUrl(db.name, 'app');
+      const scoped = await Db.connect();
+      await scoped.close();
+    } finally {
+      if (previous === undefined) delete process.env.DATABASE_URL;
+      else process.env.DATABASE_URL = previous;
+    }
+  });
+});

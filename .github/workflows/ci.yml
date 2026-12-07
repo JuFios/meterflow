@@ -50,5 +50,6 @@ jobs:
           docker compose run --rm migrate | grep 'migrations up to date'
           docker compose up -d api
           curl -fsS --retry 20 --retry-all-errors --retry-delay 1 localhost:3001/health
+          curl -fsS -H "x-api-key: mf_acacacacacac0001_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" localhost:3001/v1/customers | grep -q 'Acme Rockets'
       - if: always()
         run: docker compose logs --no-color && docker compose down -v
