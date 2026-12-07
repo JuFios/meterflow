@@ -1,0 +1,85 @@
+import { ConsoleLogger, INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import type { AddressInfo } from 'net';
+import { AppModule } from '../../../src/app.module';
+import { Db } from '../../../src/db';
+import { TestDatabase, asDb } from './test-db';
+
+export interface HttpResult {
+  status: number;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  body: any;
+  text: string;
+  headers: Headers;
+}
+
+export interface RequestOptions {
+  key?: string;
+  body?: unknown;
+  headers?: Record<string, string>;
+}
+
+export interface TestApi {
+  request(method: string, path: string, opts?: RequestOptions): Promise<HttpResult>;
+  close(): Promise<void>;
+}
+
+/**
+ * Starts the whole API on a random local port against a test database.
+ * `logs: true` replaces Nest's testing logger, which drops log and warn lines, with the console logger.
+ */
+export async function startTestApi(db: TestDatabase, opts: { logs?: boolean } = {}): Promise<TestApi> {
+  // The test database owns the pool: the API must neither seed it nor end it.
+  const testDb: Db = Object.assign(asDb(db.pool), {
+    onModuleInit: async () => undefined,
+    onModuleDestroy: async () => undefined,
+  });
+
+  // The starter dispatcher polls on a timer; keep it from firing while a test runs.
+  const previousInterval = process.env.DISPATCH_INTERVAL_MS;
+  process.env.DISPATCH_INTERVAL_MS = '3600000';
+
+  let app: INestApplication | undefined;
+  try {
+    const builder = Test.createTestingModule({ imports: [AppModule] }).overrideProvider(Db).useValue(testDb);
+    if (opts.logs) builder.setLogger(new ConsoleLogger());
+    const moduleRef = await builder.compile();
+    app = moduleRef.createNestApplication();
+    await app.listen(0, '127.0.0.1');
+  } catch (err) {
+    await app?.close();
+    throw err;
+  } finally {
+    if (previousInterval === undefined) delete process.env.DISPATCH_INTERVAL_MS;
+    else process.env.DISPATCH_INTERVAL_MS = previousInterval;
+  }
+
+  const started = app;
+  const { port } = started.getHttpServer().address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  return {
+    async request(method, path, { key, body, headers = {} } = {}) {
+      const res = await fetch(`${baseUrl}${path}`, {
+        method,
+        headers: {
+          ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+          ...(key === undefined ? {} : { 'x-api-key': key }),
+          ...headers,
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      const text = await res.text();
+      let parsed: unknown = undefined;
+      try {
+        parsed = text ? JSON.parse(text) : undefined;
+      } catch {
+        parsed = undefined;
+      }
+      return { status: res.status, body: parsed, text, headers: res.headers };
+    },
+    async close() {
+      await started.close();
+    },
+  };
+}
