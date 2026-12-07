@@ -43,16 +43,29 @@ async function withAdminClient<T>(fn: (client: Client) => Promise<T>): Promise<T
   }
 }
 
-// `migrated` is accepted for the API shape; migrations are not applied yet.
-export async function createTestDatabase(_opts: { migrated?: boolean } = {}): Promise<TestDatabase> {
+function requireRunId(): string {
   const runId = process.env.MF_TEST_RUN_ID;
   if (!runId) {
     throw new Error('MF_TEST_RUN_ID is not set: run this file through the "integration" Jest project');
   }
+  return runId;
+}
+
+export function templateName(): string {
+  const name = `mf_tpl_${requireRunId()}`.toLowerCase();
+  assertSafeName(name);
+  return name;
+}
+
+// By default the database is cloned from the template with all migrations applied;
+// `migrated: false` gives an empty database.
+export async function createTestDatabase(opts: { migrated?: boolean } = {}): Promise<TestDatabase> {
+  const runId = requireRunId();
+  const template = opts.migrated === false ? 'template0' : `"${templateName()}"`;
   const name = `mf_test_${runId}_${randomBytes(4).toString('hex')}`.toLowerCase();
   assertSafeName(name);
 
-  await withAdminClient((c) => c.query(`CREATE DATABASE "${name}" TEMPLATE template0`));
+  await withAdminClient((c) => c.query(`CREATE DATABASE "${name}" TEMPLATE ${template}`));
 
   const u = new URL(ADMIN_URL);
   u.pathname = `/${name}`;

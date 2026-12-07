@@ -1,6 +1,7 @@
 import { randomBytes } from 'crypto';
-import { Client } from 'pg';
-import { ADMIN_URL } from './test-db';
+import { Client, Pool } from 'pg';
+import { migrate } from '../../../src/migrations/runner';
+import { ADMIN_URL, templateName } from './test-db';
 
 export default async function globalSetup(): Promise<void> {
   process.env.MF_TEST_RUN_ID ??= randomBytes(4).toString('hex');
@@ -21,5 +22,31 @@ export default async function globalSetup(): Promise<void> {
     );
   } finally {
     await client.end().catch(() => undefined);
+  }
+
+  await createTemplate();
+}
+
+async function createTemplate(): Promise<void> {
+  const name = templateName();
+  const admin = new Client({ connectionString: ADMIN_URL });
+  await admin.connect();
+  try {
+    await admin.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+    await admin.query(`CREATE DATABASE "${name}" TEMPLATE template0`);
+    const u = new URL(ADMIN_URL);
+    u.pathname = `/${name}`;
+    const pool = new Pool({ connectionString: u.toString(), max: 2 });
+    try {
+      await migrate(pool);
+    } catch (err) {
+      await pool.end();
+      await admin.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+      throw err;
+    }
+    // A template must have no open connections, or cloning it fails.
+    await pool.end();
+  } finally {
+    await admin.end();
   }
 }

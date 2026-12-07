@@ -13,13 +13,21 @@ rates them against plans, generates monthly invoices and notifies tenants throug
 
     docker compose up --build        # web :3000, api :3001, postgres :5432
 
+A one-shot `migrate` service applies the database migrations before the API starts.
+
 or locally:
 
-    npm install && npm run build:core
-    DATABASE_URL=postgres://… SEED_DEMO=true npm run build -w @meterflow/api && npm start -w @meterflow/api
+    npm ci && npm run build:core
+    npm run build -w @meterflow/api
+    DATABASE_URL=postgres://… npm run migrate -w @meterflow/api
+    DATABASE_URL=postgres://… SEED_DEMO=true npm start -w @meterflow/api
     npm run dev -w @meterflow/web
 
 Demo API keys with `SEED_DEMO=true`: `mk_acme_demo` and `mk_globex_demo` (header `x-api-key`).
+
+### Database migrations
+
+Schema changes are numbered SQL files in `apps/api/migrations`, applied in order by a small runner that records the version and checksum of each file in `schema_migrations`. The runner refuses edited, missing or out-of-order files and serialises concurrent runs with an advisory lock. Migrations are forward-only and each file runs in one transaction, so a file must not contain its own `BEGIN`/`COMMIT` or statements that cannot run inside a transaction (such as `CREATE INDEX CONCURRENTLY`). `0001_baseline.sql` is the starter schema. A database created by the old start-up `CREATE TABLE IF NOT EXISTS` code is not adopted; recreate it (`docker compose down -v`, then up again).
 
 ## API
 

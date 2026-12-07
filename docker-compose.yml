@@ -4,13 +4,21 @@ services:
     environment: { POSTGRES_USER: meterflow, POSTGRES_PASSWORD: meterflow, POSTGRES_DB: meterflow }
     ports: ["5432:5432"]
     healthcheck: { test: ["CMD-SHELL", "pg_isready -U meterflow"], interval: 3s, retries: 20 }
+  migrate:
+    image: meterflow-api:local
+    build: { context: ., dockerfile: apps/api/Dockerfile }
+    command: ["node", "apps/api/dist/migrate"]
+    environment: { DATABASE_URL: "postgres://meterflow:meterflow@postgres:5432/meterflow" }
+    depends_on: { postgres: { condition: service_healthy } }
+    restart: "no"
   api:
+    image: meterflow-api:local
     build: { context: ., dockerfile: apps/api/Dockerfile }
     environment:
       PORT: 3001
       DATABASE_URL: postgres://meterflow:meterflow@postgres:5432/meterflow
       SEED_DEMO: "true"
-    depends_on: { postgres: { condition: service_healthy } }
+    depends_on: { postgres: { condition: service_healthy }, migrate: { condition: service_completed_successfully } }
     ports: ["3001:3001"]
   web:
     build:
