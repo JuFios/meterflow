@@ -19,12 +19,12 @@ const STARTER: Plan = {
     api_calls: {
       model: 'graduated',
       tiers: [
-        { upTo: 100000, unitPrice: 0 },
-        { upTo: 1000000, unitPrice: 0.0023 },
-        { upTo: null, unitPrice: 0.0011 },
+        { upTo: '100000', unitPrice: '0' },
+        { upTo: '1000000', unitPrice: '0.0023' },
+        { upTo: null, unitPrice: '0.0011' },
       ],
     },
-    storage_gb: { model: 'per_unit', unitPrice: 0.023 },
+    storage_gb: { model: 'per_unit', unitPrice: '0.023' },
   },
 };
 

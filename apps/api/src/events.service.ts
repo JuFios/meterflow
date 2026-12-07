@@ -1,13 +1,26 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
-import type { UsageEvent } from '@meterflow/billing-core';
+import type { DecimalString, UsageEvent } from '@meterflow/billing-core';
 import { Db } from './db';
+
+// The range of usage_events.quantity, numeric(20, 6): anything else would be rounded or overflow in Postgres.
+const QUANTITY_PATTERN = /^\d{1,14}(\.\d{1,6})?$/;
+// A JSON number arrives as a double, which keeps any decimal of up to 15 significant digits exactly;
+// a longer one may already have been changed (99999999999999.99 arrives as 99999999999999.98).
+const MAX_SIGNIFICANT_DIGITS = 15;
+
+function isExactQuantity(quantity: number): boolean {
+  const text = String(quantity);
+  return QUANTITY_PATTERN.test(text) && text.replace('.', '').replace(/^0+/, '').length <= MAX_SIGNIFICANT_DIGITS;
+}
 
 function validate(e: Partial<UsageEvent>, index: number): UsageEvent {
   const bad = (msg: string) => new BadRequestException(`events[${index}]: ${msg}`);
   if (typeof e.idempotencyKey !== 'string' || !e.idempotencyKey || e.idempotencyKey.length > 128) throw bad('idempotencyKey');
   if (typeof e.customerId !== 'string' || !/^[0-9a-f-]{36}$/i.test(e.customerId)) throw bad('customerId');
   if (typeof e.meter !== 'string' || !e.meter || e.meter.length > 64) throw bad('meter');
-  if (typeof e.quantity !== 'number' || !Number.isFinite(e.quantity) || e.quantity <= 0) throw bad('quantity');
+  if (typeof e.quantity !== 'number' || !(e.quantity > 0) || !isExactQuantity(e.quantity)) {
+    throw bad('quantity must be a positive number with at most 14 integer, 6 fractional and 15 significant digits');
+  }
   if (typeof e.occurredAt !== 'string' || Number.isNaN(Date.parse(e.occurredAt))) throw bad('occurredAt');
   return e as UsageEvent;
 }
@@ -32,21 +45,20 @@ export class EventsService {
       await this.db.pool.query(
         `INSERT INTO usage_events (tenant_id, idempotency_key, customer_id, meter, quantity, occurred_at)
          VALUES ($1, $2, $3, $4, $5, $6)`,
-        [tenantId, e.idempotencyKey, e.customerId, e.meter, e.quantity, e.occurredAt],
+        [tenantId, e.idempotencyKey, e.customerId, e.meter, String(e.quantity), e.occurredAt],
       );
       accepted++;
     }
     return { accepted, duplicates };
   }
 
-  async usage(tenantId: string, customerId: string, from: Date, to: Date): Promise<Record<string, number>> {
-    const { rows } = await this.db.pool.query<{ meter: string; quantity: number }>(
-      `SELECT meter, quantity FROM usage_events
-        WHERE tenant_id = $1 AND customer_id = $2 AND occurred_at >= $3 AND occurred_at <= $4`,
+  async usage(tenantId: string, customerId: string, from: Date, to: Date): Promise<Record<string, DecimalString>> {
+    const { rows } = await this.db.pool.query<{ meter: string; quantity: string }>(
+      `SELECT meter, trim_scale(sum(quantity))::text AS quantity FROM usage_events
+        WHERE tenant_id = $1 AND customer_id = $2 AND occurred_at >= $3 AND occurred_at < $4
+        GROUP BY meter`,
       [tenantId, customerId, from, to],
     );
-    const totals: Record<string, number> = {};
-    for (const r of rows) totals[r.meter] = (totals[r.meter] ?? 0) + r.quantity;
-    return totals;
+    return Object.fromEntries(rows.map((r) => [r.meter, r.quantity]));
   }
 }

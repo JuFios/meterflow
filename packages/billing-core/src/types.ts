@@ -1,21 +1,24 @@
 export type PricingModel = 'per_unit' | 'graduated' | 'volume' | 'package';
 
+/** A decimal number written as text, e.g. "0.0023". */
+export type DecimalString = string;
+
 export interface Tier {
-  /** Inclusive upper bound of the tier in units; null means "no upper bound". */
-  upTo: number | null;
-  /** Price per unit in dollars. */
-  unitPrice: number;
+  /** Inclusive upper bound of the tier in units, as a decimal string; null means "no upper bound". */
+  upTo: DecimalString | null;
+  /** Price per unit in dollars, as a decimal string. */
+  unitPrice: DecimalString;
 }
 
 export interface MeterRule {
   model: PricingModel;
-  /** Used by per_unit. */
-  unitPrice?: number;
+  /** Used by per_unit. Price per unit in dollars, as a decimal string. */
+  unitPrice?: DecimalString;
   /** Used by graduated and volume. */
   tiers?: Tier[];
-  /** Used by package: units per package and price per package in dollars. */
-  packageSize?: number;
-  packagePrice?: number;
+  /** Used by package: units per package and price per package in dollars, as decimal strings. */
+  packageSize?: DecimalString;
+  packagePrice?: DecimalString;
 }
 
 export interface Plan {
@@ -28,13 +31,13 @@ export interface Plan {
 
 export interface InvoiceLine {
   description: string;
-  quantity: number;
-  amountCents: number;
+  quantity: DecimalString;
+  amountCents: bigint;
 }
 
 export interface RatedInvoice {
   lines: InvoiceLine[];
-  totalCents: number;
+  totalCents: bigint;
 }
 
 export interface UsageEvent {

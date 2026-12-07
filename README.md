@@ -30,20 +30,20 @@ Configuration: copy `.env.example` to `.env`; `npm start`, `npm run migrate` and
 
 ### Database migrations
 
-Schema changes are numbered SQL files in `apps/api/migrations`, applied in order by a small runner that records the version and checksum of each file in `schema_migrations`. The runner refuses edited, missing or out-of-order files and serialises concurrent runs with an advisory lock. Migrations are forward-only and each file runs in one transaction, so a file must not contain its own `BEGIN`/`COMMIT` or statements that cannot run inside a transaction (such as `CREATE INDEX CONCURRENTLY`). `0001_baseline.sql` is the starter schema. A database created by the old start-up `CREATE TABLE IF NOT EXISTS` code is not adopted; recreate it (`docker compose down -v`, then up again).
+Schema changes are numbered SQL files in `apps/api/migrations`, applied in order by a small runner that records the version and checksum of each file in `schema_migrations`. The runner refuses edited, missing or out-of-order files and serialises concurrent runs with an advisory lock. Migrations are forward-only and each file runs in one transaction, so a file must not contain its own `BEGIN`/`COMMIT` or statements that cannot run inside a transaction (such as `CREATE INDEX CONCURRENTLY`). `0001_baseline.sql` is the starter schema. `0002_exact_quantities.sql` rewrites `usage_events` to change the quantity type; Postgres holds an exclusive lock on the table meanwhile, so event ingestion waits – about 21 s for the 5-million-event bench data on a laptop. On a live system this would be done in steps (new column, backfill in batches, switch). A database created by the old start-up `CREATE TABLE IF NOT EXISTS` code is not adopted; recreate it (`docker compose down -v`, then up again).
 
 ## API
 
 | Method | Path | Purpose |
 |---|---|---|
-| POST | `/v1/events` | `{ events: [{ idempotencyKey, customerId, meter, quantity, occurredAt }] }` |
+| POST | `/v1/events` | `{ events: [{ idempotencyKey, customerId, meter, quantity, occurredAt }] }`; `quantity` is a JSON number with at most 14 integer, 6 fractional and 15 significant digits |
 | GET | `/v1/customers`, POST `/v1/customers` | customers |
-| GET | `/v1/customers/:id/usage?from&to` | usage totals per meter |
-| POST | `/v1/invoices/run` | `{ month: "2026-11" }` – bill every subscribed customer |
-| GET | `/v1/invoices`, `/v1/invoices/:id` | invoices |
+| GET | `/v1/customers/:id/usage?from&to` | usage totals per meter, as decimal strings (`{ "api_calls": "1500" }`) |
+| POST | `/v1/invoices/run` | `{ month: "2026-11" }` – bill every subscribed customer; each invoice emits an `invoice.finalized` webhook whose `totalCents` is integer cents as a decimal string (`"4901"`) |
+| GET | `/v1/invoices`, `/v1/invoices/:id` | invoices; amounts are integer cents and line quantities decimal strings |
 | POST/GET | `/v1/webhooks` | webhook endpoints |
 
-Webhook deliveries carry `x-meterflow-signature`: hex HMAC-SHA256 of the raw body.
+Webhook deliveries carry `x-meterflow-signature`: hex HMAC-SHA256 of the raw body. `billing-core` also provides the timestamped scheme the dispatcher is moving to: `signWebhook` produces `t=<unix seconds>,v1=<HMAC of "t.body">` with one `v1` per active secret (for rotation), and `verifyWebhook` accepts it only within 5 minutes of the receiver's clock (replay protection), comparing in constant time.
 
 ## Performance baseline (starter schema)
 
@@ -70,6 +70,150 @@ The usage query reads every page of `usage_events` to return 811 rows: no index 
 continues with `idempotency_key`. The cost grows with the total number of events of all tenants, not
 with the customer's own usage, and the billing run repeats it for every customer. The idempotency lookup
 is already an index-only scan; its problem is correctness (the index is not unique), not speed.
+
+## Decisions
+
+### Exact rating (task 3.3.2)
+
+- **Options considered for arithmetic:** JavaScript numbers with careful rounding; a decimal library (`decimal.js`, `big.js`); integers scaled to a fixed number of decimals; arbitrary-scale decimals on `BigInt`.
+- **Chosen:** arbitrary-scale decimals on `BigInt` in `billing-core` (`decimal.ts`), with decimal strings at every boundary (plans, API, `pg`) and `numeric` in Postgres. Floats cannot represent most decimal prices, so no rounding step can repair them. A library would work but adds a dependency for four operations. A fixed scale (e.g. micro-dollars) would cap prices like `$0.0000023` per unit.
+- **Rounding level:** per invoice line. Per unit cannot express sub-cent unit prices (`$0.0023` per API call would round to 0). Per invoice leaves lines with fractions of a cent, so "the sum of the lines equals the total" either fails or needs a balancing line. Per line keeps every line in whole cents, makes the total the sum of the lines by construction, and is what a customer can check by hand.
+- **Rounding rule:** half away from zero (half-up for charges). It is the rule accountants and customers expect and it makes credits mirror charges. Banker's rounding has less bias over many lines but is harder to explain on a single invoice.
+- **All four models** (per-unit, graduated, volume, package) are rated by the same exact arithmetic and checked by property tests; plan definitions are validated before rating.
+- **Limits:** decimals are limited to 30 integer and 18 fractional digits; an event quantity is limited to the `numeric(20,6)` column (14 integer and 6 fractional digits) and to the 15 significant digits a JSON number keeps exactly; the ingestion format belongs to event ingestion. Volume pricing is exempt from the monotonicity and continuity properties by definition (see the rounding policy).
+
+### Periods and time (task 3.3.3)
+
+- **Options considered:** server local time (the starter); UTC; a time zone per tenant.
+- **Chosen:** UTC calendar months, half-open `[start, end)`, computed with UTC functions only and tested under four process time zones. Server time zones must not matter; UTC is the only zone every instance, the database and every tenant agree on.
+- **Not done – time zone per tenant** (optional in the task). It would store an IANA zone per tenant, fixed after the first invoice, and compute each tenant's months in that zone (DST months have 743 or 745 hours; proration would still count calendar days). It changes what a period means for every query, aggregate and report, so it was left out in favour of making UTC periods correct everywhere first.
+- **Proration:** by whole days of the specific month, with plan changes at midnight UTC, so the usage split and the base-fee split use the same instant and there is no partial day. A plan change gives a credit for the unused days of the old plan and a charge for the remaining days of the new one, each rounded once, half away from zero. Rejected: a fixed 30-day month (wrong for 8 of 12 months), prorating by seconds (fractions of a day nobody expects on an invoice). Wiring plan changes and the usage split into the invoice run is part of the invoice lifecycle work.
+
+## Rounding policy
+
+- Prices, tier bounds, package sizes and quantities are exact decimals: decimal strings in plans and in API responses (`"0.0023"`), `numeric` in Postgres. Event quantities arrive as JSON numbers and are accepted only when that number is exactly the decimal the client wrote (see found issue 7). Amounts are integer cents (`bigint`). `billing-core` computes with scaled `BigInt` integers; no value passes through a binary float.
+- Rounding happens **once per invoice line**: the line is computed exactly in dollars and rounded to whole cents at the end. A graduated line adds the exact amounts of all its tiers and rounds once. The invoice total is the sum of the rounded lines, so the lines always add up to the total.
+- A plan definition read from the database is checked before it is rated (`parsePlan` in `billing-core`): prices must be decimal strings – a JSON number is refused rather than read through a float –, tiers must end with an open-ended tier, and a broken plan stops the invoice run with an error that names the field.
+- The rule is **half away from zero**: half a cent goes up for a charge (100.5 → 101) and down for a credit (−100.5 → −101), so a credit is the exact mirror of the matching charge.
+
+| Line | Exact | Billed |
+|---|---|---|
+| 1.005 units × $1.00 | 100.5 c | 101 c |
+| 0.3 GB × $0.023 | 0.69 c | 1 c |
+| 2 units over two tiers of $0.005 | 1.0 c | 1 c (not 2: tiers are not rounded separately) |
+| 1,100,000 API calls (first 100,000 free, then $0.0023 up to 1,000,000, then $0.0011) | 218,000 c | 218,000 c |
+| credit for 15 of 29 days of 3000 c | −1551.72 c | −1552 c |
+
+Property tests (`packages/billing-core/test/rating.properties.spec.ts`, `fast-check`, random plans and usage) check the rating rules:
+
+| Property | Models |
+|---|---|
+| the lines of an invoice add up to its total | all four |
+| the charge does not depend on how usage is split into events or in which order they are summed | all four |
+| the charge never decreases when usage grows | per-unit, graduated, package |
+| one more micro-unit at a tier bound changes the charge by at most one cent | graduated |
+
+Volume pricing is deliberately not monotonic or continuous: the whole quantity is priced at the tier it falls into, so with a cheaper next tier 1,000.000001 units cost less than 1,000 (800 c instead of 1,000 c with $0.01 up to 1,000 and $0.008 above). That drop is what the volume model means, so it is pinned by explicit tests instead of hidden by a floor price the tenant never defined. Package pricing is a step function: monotonic, but it jumps by one package price at every package boundary.
+
+## Time policy
+
+- All billing time is UTC. A billing period is a calendar month in UTC, `[YYYY-MM-01T00:00Z, first day of the next month 00:00Z)`. Nothing depends on the time zone of the server process or of the database session; CI runs the whole suite under four time zones (`npm run test:tz`).
+- Intervals are half-open everywhere – periods and usage queries: the start belongs to the interval, the end already to the next one, so every instant belongs to exactly one period.
+- Instants with an offset are converted to UTC before the period is chosen.
+
+| Event time | Billing period | Why |
+|---|---|---|
+| `2026-11-30T23:59:59.999Z` | 2026-11 | before the end; the end is exclusive |
+| `2026-12-01T00:00:00Z` | 2026-12 | the start is inclusive |
+| `2026-12-01T01:30:00+02:00` | 2026-11 | = `2026-11-30T23:30Z` |
+| `2026-11-30T20:00:00-05:00` | 2026-12 | = `2026-12-01T01:00Z` |
+| `2028-02-29T12:00:00Z` | 2028-02 (29 days) | leap year |
+
+Proration splits a monthly amount by whole UTC days of that specific month: `amount × days / days in the month`, rounded once, half away from zero, so a credit is the exact mirror of the matching charge. A segment `[from, to)` starts and ends at midnight UTC and stays inside one month.
+
+| Plan change at | Old plan, base 3000 | New plan, base 3000 | Why |
+|---|---|---|---|
+| `2026-02-15T00:00Z` | credit −1500 (14/28) | charge 1500 (14/28) | February 2026 has 28 days |
+| `2028-02-15T00:00Z` | credit −1552 (15/29 = −1551.72) | charge 1552 | leap February has 29 days |
+| `2026-01-31T00:00Z` | credit −97 (1/31 = −96.77) | charge 97 | one day of a 31-day month |
+
+## Found issues
+
+Defects found in the starter code. Each one has a test that failed on the starter code and passes after the fix; the history shows the failing test as its own commit, followed by the fix.
+
+### 1. The end of a billing period was billed in two periods
+
+- **What:** `inPeriod` in `packages/billing-core/src/period.ts` checked `ts <= period.end`, and the usage query in `apps/api/src/events.service.ts` used `occurred_at <= $to`. The end of a period is the first instant of the next one, so an event at exactly `2026-12-01T00:00:00Z` belonged to both November and December.
+- **Why it is dangerous:** the event is charged twice, once on each month's invoice. Batch producers often stamp events at round times such as midnight, so this is not a rare edge case.
+- **Reproduce:** `packages/billing-core/test/period.spec.ts` – "excludes the next period start from the current period"; `apps/api/test/integration/billing-periods.spec.ts` – "counts an event at the next period's first instant only in the next period". Run `npm test`.
+- **Fix:** periods are half-open, `[start, end)`: `inPeriod` uses `ts < end`, and the usage query uses `occurred_at < $to`.
+- **Alternatives considered:** closed periods ending at `23:59:59.999` (an event at `23:59:59.9995` falls between two periods, and the bound depends on timestamp precision), or keeping `<=` and subtracting one millisecond from the end (the same problem).
+
+### 2. A test passed whatever the code did
+
+- **What:** the starter test "excludes the next period start from the current period" wrapped its assertion in `try/catch` and ignored the failure. It passed although the code did the opposite of its name (issue 1).
+- **Why it is dangerous:** a green test that cannot fail gives false confidence and hid a double-billing bug.
+- **Reproduce:** remove the `try/catch` (commit `test(billing-core): let the period-boundary test fail when the end is included`) and run `npm test` against the starter code: the test fails.
+- **Fix:** the `try/catch` is removed; the test now fails if the end of a period is included, and passes after the fix of issue 1.
+- **Alternatives considered:** deleting the test (loses the only check of the boundary).
+
+### 3. The billed month depended on the server's time zone
+
+- **What:** `periodFor` in `packages/billing-core/src/period.ts` built the month from local date fields (`new Date(year, month, 1)`), and the invoice run parsed `"2026-11"` as local time. On a server in `America/Los_Angeles` November ran from `2026-11-01T07:00Z` to `2026-12-01T08:00Z`.
+- **Why it is dangerous:** the same events produce different invoices depending on where the API runs. Usage in the first hours of a month in UTC is billed in the previous month or not at all, and two API instances in different zones disagree about the same invoice.
+- **Reproduce:** `packages/billing-core/test/period.spec.ts` – "puts an instant into its UTC calendar month"; `apps/api/test/integration/billing-periods.spec.ts` – "bills the first and last minutes of the month in that month whatever the server time zone". The tests pass under `TZ=UTC`, where local time and UTC coincide, and fail on the starter code under any zone whose UTC offset is not zero at the start of the month (zones such as `Europe/London` sit at UTC in November and pass too): `TZ=America/Los_Angeles npm test` (or `npm run test:tz`, which CI runs).
+- **Fix:** periods are computed with UTC date functions only; the invoice run uses `monthPeriod("YYYY-MM")`, which validates the month and builds the UTC period directly.
+- **Alternatives considered:** pinning the process to `TZ=UTC` in Docker and CI (hides the bug instead of removing it, and breaks again on any machine without that setting); a time zone per tenant (optional in the task and not done here; it would change what "a month" means per tenant, not remove the dependency on the server zone).
+
+### 4. Usage above the last tier was free
+
+- **What:** `rateMeter` in `packages/billing-core/src/rating.ts` accepted graduated and volume rules whose tiers all have an upper bound. For a volume rule with tiers up to 1,000 units, 5,000 units matched no tier and were charged `0`; a graduated rule charged the first 1,000 units and ignored the rest. Missing prices fell back to `0` the same way.
+- **Why it is dangerous:** real usage is billed as free without any error, and the customers with the most usage get the biggest discount. Nobody notices until revenue is reconciled.
+- **Reproduce:** `packages/billing-core/test/rating.spec.ts` – "refuses a volume plan without an open-ended last tier" and "refuses a graduated plan without an open-ended last tier". Run `npm test`.
+- **Fix:** `validateMeterRule` (`packages/billing-core/src/plan.ts`) rejects a rule that cannot be rated correctly: graduated and volume tiers need strictly increasing positive bounds and an open-ended last tier, prices must be non-negative decimals, a package size must be positive, and the model must be known. `rateMeter` validates the rule before rating; the error names the offending field.
+- **Alternatives considered:** charging usage above the last bound at the last tier's price (guesses a price the tenant never defined); validating only when a plan is saved (plans are not created through the API yet, and rating must not trust stored data either, so the rule is checked every time it is rated).
+
+### 5. Proration assumed a 30-day month
+
+- **What:** `prorate` in `packages/billing-core/src/proration.ts` divided by a fixed 30 days and rounded partial days up (`Math.ceil`), then rounded the amount with floating-point arithmetic.
+- **Why it is dangerous:** every month that is not 30 days long is billed wrongly. Half of February 2026 (14 of 28 days) of 3000 came out as 1400 instead of 1500, a whole January of 3100 as 3203 – more than the full monthly fee – and a whole leap February of 2900 as 2803. A credit of half a cent became 0 while the matching charge became 1, so credits and charges did not mirror each other.
+- **Reproduce:** `packages/billing-core/test/proration.spec.ts` – "prorates by the exact days of the month", "credits unused days as the exact mirror of the charge", "rounds half a cent away from zero for charges and credits alike". Run `npm test`.
+- **Fix:** the share is `amount × days / days in that UTC month`, computed on integers and rounded once, half away from zero. Segments must start and end at midnight UTC inside one month; anything else is rejected instead of producing a silently wrong amount.
+- **Alternatives considered:** prorating by seconds (exact, but gives fractions of a day that customers and the task's "days of the specific month" do not expect); an average month of 30.44 days (still wrong for every real month).
+
+### 6. Webhook signatures were compared in variable time
+
+- **What:** `verify` in `packages/billing-core/src/signing.ts` compared the expected HMAC with the received one using `===`, which stops at the first differing character.
+- **Why it is dangerous:** the response time of a receiver that uses this helper depends on how many leading characters of a forged signature are right. With enough requests an attacker can learn a valid signature for a body of their choice byte by byte, without knowing the secret.
+- **Reproduce:** `packages/billing-core/test/signing.spec.ts` – "compares signatures in constant time" (checks that `crypto.timingSafeEqual` is used; timing itself is too noisy for a reliable unit test). Run `npm test`.
+- **Fix:** the received signature must be 64 hex characters, otherwise `verify` returns `false`; both values are decoded and compared with `crypto.timingSafeEqual`. The format check comes first because `Buffer.from(x, 'hex')` silently stops at the first non-hex character.
+- **Alternatives considered:** comparing HMACs of both values with a random key ("double HMAC"; also constant time, but harder to read and needs a key); a hand-written XOR loop (easy to get wrong, and the JIT may short-circuit it).
+
+### 7. Money was computed with binary floats
+
+- **What:** `rateMeter` multiplied float quantities by float dollar prices and rounded with `Math.round`; graduated tiers were rounded one by one. Usage was stored as `double precision` and summed in JavaScript, and invoice lines stored `double precision` quantities.
+- **Why it is dangerous:** binary floats cannot represent most decimal prices and quantities. 1.005 units at $1 is exactly 100.5 cents, but the float product is 100.49999999999999, billed as 100 instead of 101; 0.1 + 0.2 GB is reported and invoiced as 0.30000000000000004 GB; two half-cent tiers are billed 2 cents instead of 1. Results depend on the order of operations, so the same usage can produce different invoices, and the invoice cannot be defended to an accountant.
+- **Reproduce:** `packages/billing-core/test/rating.spec.ts` – "rounds per-unit charges to whole cents", "rounds a graduated line once, not per tier"; `apps/api/test/integration/money.spec.ts` – "sums fractional usage exactly", "stores the exact quantity on the invoice line". Run `npm test`.
+- **Fix:** see the rounding policy above. `billing-core` rates with exact decimal arithmetic on scaled `BigInt` integers and rounds once per line, half away from zero. Migration `0002_exact_quantities.sql` changes `usage_events.quantity` to `numeric(20,6)` and `invoice_lines.quantity` to `numeric`, and rewrites stored plan prices from JSON numbers to decimal strings (jsonb keeps numbers exact, so the text is the price that was written). Usage is summed in SQL on `numeric`. Ingestion accepts quantities with at most 14 integer and 6 fractional digits, the range of the column, and at most 15 significant digits, the precision a JSON number (a double) keeps exactly, and answers 400 for anything else instead of storing a changed value (1e-7 would be stored as 0, 99999999999999.99 arrives as 99999999999999.98) or failing on overflow; for the same reason the migration stops, rather than rounds, if a stored quantity does not fit.
+- **Alternatives considered:** a decimal library such as `decimal.js` (correct, but a dependency for a few operations that `BigInt` covers); integer micro-dollars everywhere (fixes the precision but limits prices to six decimals and still needs a rounding policy); floats rounded "carefully" (the error is in the representation, rounding later cannot remove it).
+
+### 8. A rounding test exercised no rounding
+
+- **What:** the starter test "rounds per-unit charges to whole cents" rated 3 units at $0.50, exactly 150 cents. Any rounding – or none – passed it.
+- **Why it is dangerous:** the test name promised that rounding was checked, so the float defect (issue 7) went unnoticed.
+- **Reproduce:** the corrected test (commit `test(billing-core): pin half-cent rounding and exact fractional usage`) fails on the starter arithmetic with 100 instead of 101.
+- **Fix:** the test now rates 1.005 units at $1 (exactly half a cent over 100) and 0.3 GB at $0.023 (0.69 cents), so it checks both the precision and the rounding rule.
+- **Alternatives considered:** keeping the old case next to the new ones (it checks nothing a whole-cent case does not already check).
+
+## Changed tests
+
+Existing tests changed in this repository, and why:
+
+- `packages/billing-core/test/rating.spec.ts` – prices and quantities are now written as decimal strings and amounts as `bigint` cents, because the billing-core interface changed to those types. Test names and asserted values are unchanged.
+- `apps/api/test/integration/baseline.spec.ts` – usage totals are now decimal strings (`'5'` instead of `5`), for the same interface change.
+- `packages/billing-core/test/rating.spec.ts` – the body of "rounds per-unit charges to whole cents" rates 1.005 units at $1 and 0.3 GB at $0.023 instead of 3 units at $0.50, which needed no rounding (found issue 8).
+- `apps/api/test/integration/baseline.spec.ts` – now applies only the baseline migration, so it keeps checking the starter schema after later migrations change it; its test "runs the starter code unchanged on the migrated schema" is removed because the starter code it ran has since been fixed.
+- `packages/billing-core/test/period.spec.ts` – the `try/catch` around the assertion of "excludes the next period start from the current period" is removed; it made the test pass regardless of the result (found issue 2).
 
 ## Checks
 
