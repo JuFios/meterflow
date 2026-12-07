@@ -9,31 +9,31 @@ const plan: Plan = {
     api_calls: {
       model: 'graduated',
       tiers: [
-        { upTo: 1000, unitPrice: 0 },
-        { upTo: null, unitPrice: 0.01 },
+        { upTo: '1000', unitPrice: '0' },
+        { upTo: null, unitPrice: '0.01' },
       ],
     },
-    storage_gb: { model: 'per_unit', unitPrice: 0.5 },
+    storage_gb: { model: 'per_unit', unitPrice: '0.5' },
   },
 };
 
 describe('rating', () => {
   it('charges only the base fee when there is no usage', () => {
     expect(ratePlan(plan, {})).toEqual({
-      lines: [{ description: 'Starter base fee', quantity: 1, amountCents: 4900 }],
-      totalCents: 4900,
+      lines: [{ description: 'Starter base fee', quantity: '1', amountCents: 4900n }],
+      totalCents: 4900n,
     });
   });
 
   it('applies graduated tiers', () => {
-    expect(rateMeter(plan.meters.api_calls, 1500)).toBe(500);
+    expect(rateMeter(plan.meters.api_calls, '1500')).toBe(500n);
   });
 
   it('rounds per-unit charges to whole cents', () => {
-    expect(rateMeter(plan.meters.storage_gb, 3)).toBe(150);
+    expect(rateMeter(plan.meters.storage_gb, '3')).toBe(150n);
   });
 
   it('rates package pricing by whole packages', () => {
-    expect(rateMeter({ model: 'package', packageSize: 100, packagePrice: 2 }, 101)).toBe(400);
+    expect(rateMeter({ model: 'package', packageSize: '100', packagePrice: '2' }, '101')).toBe(400n);
   });
 });

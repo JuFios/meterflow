@@ -67,7 +67,7 @@ describe('baseline migration', () => {
       new Date('2026-11-01T00:00:00Z'),
       new Date('2026-12-01T00:00:00Z'),
     );
-    expect(usage).toEqual({ api_calls: 5 });
+    expect(usage).toEqual({ api_calls: '5' });
   });
 
   it('records the baseline as version 1', async () => {

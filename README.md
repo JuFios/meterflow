@@ -38,7 +38,7 @@ Schema changes are numbered SQL files in `apps/api/migrations`, applied in order
 |---|---|---|
 | POST | `/v1/events` | `{ events: [{ idempotencyKey, customerId, meter, quantity, occurredAt }] }` |
 | GET | `/v1/customers`, POST `/v1/customers` | customers |
-| GET | `/v1/customers/:id/usage?from&to` | usage totals per meter |
+| GET | `/v1/customers/:id/usage?from&to` | usage totals per meter, as decimal strings (`{ "api_calls": "1500" }`) |
 | POST | `/v1/invoices/run` | `{ month: "2026-11" }` – bill every subscribed customer |
 | GET | `/v1/invoices`, `/v1/invoices/:id` | invoices |
 | POST/GET | `/v1/webhooks` | webhook endpoints |
@@ -70,6 +70,13 @@ The usage query reads every page of `usage_events` to return 811 rows: no index 
 continues with `idempotency_key`. The cost grows with the total number of events of all tenants, not
 with the customer's own usage, and the billing run repeats it for every customer. The idempotency lookup
 is already an index-only scan; its problem is correctness (the index is not unique), not speed.
+
+## Changed tests
+
+Existing tests changed in this repository, and why:
+
+- `packages/billing-core/test/rating.spec.ts` – prices and quantities are now written as decimal strings and amounts as `bigint` cents, because the billing-core interface changed to those types. Test names and asserted values are unchanged.
+- `apps/api/test/integration/baseline.spec.ts` – usage totals are now decimal strings (`'5'` instead of `5`), for the same interface change.
 
 ## Checks
 

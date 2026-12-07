@@ -1,7 +1,7 @@
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** Charge for the part of a period that remains after `changeAt`. */
-export function prorate(amountCents: number, changeAt: Date, periodEnd: Date): number {
-  const remainingDays = Math.ceil((periodEnd.getTime() - changeAt.getTime()) / DAY_MS);
-  return Math.round((amountCents * remainingDays) / 30);
+/** Share of a monthly amount for the days [from, to). */
+export function prorate(amountCents: bigint, from: Date, to: Date): bigint {
+  const remainingDays = Math.ceil((to.getTime() - from.getTime()) / DAY_MS);
+  return BigInt(Math.round((Number(amountCents) * remainingDays) / 30));
 }

@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
-import type { UsageEvent } from '@meterflow/billing-core';
+import type { DecimalString, UsageEvent } from '@meterflow/billing-core';
 import { Db } from './db';
 
 function validate(e: Partial<UsageEvent>, index: number): UsageEvent {
@@ -39,7 +39,7 @@ export class EventsService {
     return { accepted, duplicates };
   }
 
-  async usage(tenantId: string, customerId: string, from: Date, to: Date): Promise<Record<string, number>> {
+  async usage(tenantId: string, customerId: string, from: Date, to: Date): Promise<Record<string, DecimalString>> {
     const { rows } = await this.db.pool.query<{ meter: string; quantity: number }>(
       `SELECT meter, quantity FROM usage_events
         WHERE tenant_id = $1 AND customer_id = $2 AND occurred_at >= $3 AND occurred_at <= $4`,
@@ -47,6 +47,6 @@ export class EventsService {
     );
     const totals: Record<string, number> = {};
     for (const r of rows) totals[r.meter] = (totals[r.meter] ?? 0) + r.quantity;
-    return totals;
+    return Object.fromEntries(Object.entries(totals).map(([meter, total]) => [meter, String(total)]));
   }
 }
