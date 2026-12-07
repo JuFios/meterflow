@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import { PlanDefinitionError } from '@meterflow/billing-core';
 import { EventsService } from '../../src/events.service';
 import { InvoiceService } from '../../src/invoice.service';
 import { DEMO, seedDemo } from '../../src/seed';
@@ -98,5 +99,46 @@ describe('money and quantities', () => {
     );
     // 0.3 GB at $0.023 = 0.69 cents, billed as 1 cent.
     expect(rows).toEqual([{ quantity: '0.3', amount_cents: '1' }]);
+  });
+
+  it('bills nobody when any subscribed plan of the tenant is broken', async () => {
+    const broken = '00000000-0000-4000-8000-0000000000b9';
+    await db.pool.query(`INSERT INTO plans (id, tenant_id, definition) VALUES ('broken', $1, $2)`, [
+      DEMO.acme,
+      JSON.stringify({ id: 'broken', name: 'Broken', baseCents: 100, meters: { seats: { model: 'per_unit', unitPrice: 2 } } }),
+    ]);
+    await db.pool.query(`INSERT INTO customers (id, tenant_id, name) VALUES ($1, $2, 'Broken Ltd')`, [broken, DEMO.acme]);
+    await db.pool.query(
+      `INSERT INTO subscriptions (tenant_id, customer_id, plan_id, started_at) VALUES ($1, $2, 'broken', '2026-01-01T00:00:00Z')`,
+      [DEMO.acme, broken],
+    );
+
+    await expect(new InvoiceService(asDb(db.pool), events).run(DEMO.acme, '2026-11')).rejects.toThrow(
+      /meters\.seats\.unitPrice/,
+    );
+
+    const { rows } = await db.pool.query<{ n: number }>(
+      `SELECT (SELECT count(*) FROM invoices WHERE tenant_id = $1) + (SELECT count(*) FROM outbox WHERE tenant_id = $1) AS n`,
+      [DEMO.acme],
+    );
+    expect(Number(rows[0].n)).toBe(0);
+  });
+
+  it('refuses to bill with a stored plan whose price is not a decimal string', async () => {
+    await db.pool.query(
+      `UPDATE plans SET definition = jsonb_set(definition, '{meters,storage_gb,unitPrice}', '0.023'::jsonb)
+        WHERE tenant_id = $1 AND id = 'starter'`,
+      [DEMO.acme],
+    );
+
+    await expect(new InvoiceService(asDb(db.pool), events).run(DEMO.acme, '2026-11')).rejects.toThrow(
+      PlanDefinitionError,
+    );
+
+    const { rows } = await db.pool.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM invoices WHERE tenant_id = $1`,
+      [DEMO.acme],
+    );
+    expect(rows[0].n).toBe(0);
   });
 });

@@ -65,6 +65,7 @@ export function ratePlan(plan: Plan, usage: Record<string, DecimalString>): Rate
     { description: `${plan.name} base fee`, quantity: '1', amountCents: BigInt(plan.baseCents) },
   ];
   for (const [meter, rule] of Object.entries(plan.meters)) {
+    validateMeterRule(rule, `meters.${meter}`);
     const quantity = usage[meter] ?? '0';
     if (decCompare(parseDecimal(quantity), ZERO) <= 0) continue;
     lines.push({ description: `Usage: ${meter}`, quantity, amountCents: rateMeter(rule, quantity) });

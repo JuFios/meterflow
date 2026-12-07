@@ -1,6 +1,6 @@
 import { decCompare, parseDecimal } from './decimal';
 import type { Dec } from './decimal';
-import type { MeterRule } from './types';
+import type { MeterRule, Plan } from './types';
 
 export class PlanDefinitionError extends Error {
   constructor(
@@ -94,4 +94,35 @@ export function validateMeterRule(rule: MeterRule, path = 'rule'): void {
         `unknown pricing model "${String((rule as { model: unknown }).model)}"`,
       );
   }
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function nonEmptyString(value: unknown, path: string): string {
+  if (typeof value !== 'string' || value.length === 0) {
+    throw new PlanDefinitionError(path, 'must be a non-empty string');
+  }
+  return value;
+}
+
+/** Checks an untrusted plan definition (e.g. jsonb from the database) and returns it typed. Throws PlanDefinitionError. */
+export function parsePlan(input: unknown): Plan {
+  if (!isObject(input)) throw new PlanDefinitionError('plan', 'must be an object');
+  const id = nonEmptyString(input.id, 'id');
+  const name = nonEmptyString(input.name, 'name');
+  const baseCents = input.baseCents;
+  if (typeof baseCents !== 'number' || !Number.isSafeInteger(baseCents) || baseCents < 0) {
+    throw new PlanDefinitionError('baseCents', 'must be a non-negative integer number of cents');
+  }
+  if (!isObject(input.meters)) throw new PlanDefinitionError('meters', 'must be an object');
+  const meters: Record<string, MeterRule> = {};
+  for (const [meter, rule] of Object.entries(input.meters)) {
+    const path = `meters.${meter}`;
+    if (!isObject(rule)) throw new PlanDefinitionError(path, 'must be an object');
+    validateMeterRule(rule as unknown as MeterRule, path);
+    meters[meter] = rule as unknown as MeterRule;
+  }
+  return { id, name, baseCents, meters };
 }

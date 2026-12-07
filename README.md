@@ -75,6 +75,7 @@ is already an index-only scan; its problem is correctness (the index is not uniq
 
 - Prices, tier bounds, package sizes and quantities are exact decimals: decimal strings in plans and in API responses (`"0.0023"`), `numeric` in Postgres. Event quantities arrive as JSON numbers and are accepted only when that number is exactly the decimal the client wrote (see found issue 7). Amounts are integer cents (`bigint`). `billing-core` computes with scaled `BigInt` integers; no value passes through a binary float.
 - Rounding happens **once per invoice line**: the line is computed exactly in dollars and rounded to whole cents at the end. A graduated line adds the exact amounts of all its tiers and rounds once. The invoice total is the sum of the rounded lines, so the lines always add up to the total.
+- A plan definition read from the database is checked before it is rated (`parsePlan` in `billing-core`): prices must be decimal strings – a JSON number is refused rather than read through a float –, tiers must end with an open-ended tier, and a broken plan stops the invoice run with an error that names the field.
 - The rule is **half away from zero**: half a cent goes up for a charge (100.5 → 101) and down for a credit (−100.5 → −101), so a credit is the exact mirror of the matching charge.
 
 | Line | Exact | Billed |

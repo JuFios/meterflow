@@ -1,5 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { monthPeriod, ratePlan, type Plan } from '@meterflow/billing-core';
+import { monthPeriod, parsePlan, ratePlan } from '@meterflow/billing-core';
 import { Db } from './db';
 import { EventsService } from './events.service';
 
@@ -13,16 +13,18 @@ export class InvoiceService {
   /** Generates one invoice per subscribed customer for the month, e.g. "2026-11". */
   async run(tenantId: string, month: string): Promise<{ invoiceIds: number[] }> {
     const period = monthPeriod(month);
-    const { rows: subs } = await this.db.pool.query<{ customer_id: string; plan_id: string; definition: Plan }>(
+    const { rows: subs } = await this.db.pool.query<{ customer_id: string; plan_id: string; definition: unknown }>(
       `SELECT s.customer_id, s.plan_id, p.definition
          FROM subscriptions s JOIN plans p ON p.tenant_id = s.tenant_id AND p.id = s.plan_id
         WHERE s.tenant_id = $1 AND s.ended_at IS NULL`,
       [tenantId],
     );
+    // Check every plan before the first invoice is written, so a broken plan bills nobody.
+    const plans = subs.map((sub) => parsePlan(sub.definition));
     const invoiceIds: number[] = [];
-    for (const sub of subs) {
+    for (const [i, sub] of subs.entries()) {
       const usage = await this.events.usage(tenantId, sub.customer_id, period.start, period.end);
-      const rated = ratePlan(sub.definition, usage);
+      const rated = ratePlan(plans[i], usage);
       const inv = await this.db.pool.query<{ id: string }>(
         `INSERT INTO invoices (tenant_id, customer_id, period_start, period_end, total_cents, status)
          VALUES ($1, $2, $3, $4, $5, 'final') RETURNING id`,

@@ -1,4 +1,4 @@
-import { PlanDefinitionError, validateMeterRule } from '../src';
+import { PlanDefinitionError, parsePlan, validateMeterRule } from '../src';
 import type { MeterRule } from '../src';
 
 function pathOf(fn: () => void): string {
@@ -155,5 +155,96 @@ describe('validateMeterRule', () => {
     it('prefixes errors with a custom path', () => {
       expect(check({ model: 'per_unit' }, 'meters.api_calls')).toMatch(/^meters\.api_calls\./);
     });
+  });
+});
+
+describe('parsePlan', () => {
+  const seed = () => ({
+    id: 'starter',
+    name: 'Starter',
+    baseCents: 4900,
+    meters: {
+      api_calls: {
+        model: 'graduated',
+        tiers: [
+          { upTo: '100000', unitPrice: '0' },
+          { upTo: '1000000', unitPrice: '0.0023' },
+          { upTo: null, unitPrice: '0.0011' },
+        ],
+      },
+      storage_gb: { model: 'per_unit', unitPrice: '0.023' },
+    },
+  });
+
+  const failure = (input: unknown): PlanDefinitionError => {
+    try {
+      parsePlan(input);
+    } catch (e) {
+      expect(e).toBeInstanceOf(PlanDefinitionError);
+      return e as PlanDefinitionError;
+    }
+    throw new Error('expected parsePlan to throw');
+  };
+
+  it('parses the seed plan unchanged', () => {
+    expect(parsePlan(seed())).toEqual(seed());
+  });
+
+  it('parses a plan without meters', () => {
+    expect(parsePlan({ ...seed(), meters: {} }).meters).toEqual({});
+  });
+
+  it('drops unknown top-level keys', () => {
+    const parsed = parsePlan({ ...seed(), extra: 1 });
+    expect(parsed).toEqual(seed());
+    expect('extra' in parsed).toBe(false);
+  });
+
+  it.each<[string, unknown, string]>([
+    ['null', null, 'plan'],
+    ['an array', [], 'plan'],
+    ['a string', 'x', 'plan'],
+    ['a missing id', { ...seed(), id: undefined }, 'id'],
+    ['an empty name', { ...seed(), name: '' }, 'name'],
+    ['a negative baseCents', { ...seed(), baseCents: -1 }, 'baseCents'],
+    ['a fractional baseCents', { ...seed(), baseCents: 1.5 }, 'baseCents'],
+    ['a string baseCents', { ...seed(), baseCents: '4900' }, 'baseCents'],
+    ['an unsafe baseCents', { ...seed(), baseCents: 2 ** 53 }, 'baseCents'],
+    ['missing meters', { ...seed(), meters: undefined }, 'meters'],
+    ['array meters', { ...seed(), meters: [] }, 'meters'],
+    ['a null meter', { ...seed(), meters: { storage_gb: null } }, 'meters.storage_gb'],
+    [
+      'an unknown model',
+      { ...seed(), meters: { storage_gb: { model: 'flat' } } },
+      'meters.storage_gb.model',
+    ],
+    [
+      'a bounded last tier',
+      {
+        ...seed(),
+        meters: {
+          api_calls: {
+            model: 'graduated',
+            tiers: [
+              { upTo: '10', unitPrice: '0' },
+              { upTo: '20', unitPrice: '1' },
+              { upTo: '30', unitPrice: '2' },
+            ],
+          },
+        },
+      },
+      'meters.api_calls.tiers[2].upTo',
+    ],
+  ])('rejects %s', (_label, input, path) => {
+    expect(failure(input).path).toBe(path);
+  });
+
+  it('rejects a JSON number price', () => {
+    const err = failure({
+      ...seed(),
+      meters: { storage_gb: { model: 'per_unit', unitPrice: 0.023 } },
+    });
+    expect(err.path).toBe('meters.storage_gb.unitPrice');
+    expect(err.message).toContain('decimal string');
   });
 });

@@ -25,6 +25,11 @@ describe('rating', () => {
     });
   });
 
+  it('rejects an invalid rule even for a meter without usage', () => {
+    const broken = { ...plan, meters: { ...plan.meters, seats: { model: 'per_unit', unitPrice: 2 } as never } };
+    expect(() => ratePlan(broken, {})).toThrow(/meters\.seats\.unitPrice/);
+  });
+
   it('applies graduated tiers', () => {
     expect(rateMeter(plan.meters.api_calls, '1500')).toBe(500n);
   });
