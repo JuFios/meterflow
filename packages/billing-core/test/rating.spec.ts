@@ -1,5 +1,5 @@
 import { ratePlan, rateMeter } from '../src';
-import type { Plan } from '../src';
+import type { MeterRule, Plan } from '../src';
 
 const plan: Plan = {
   id: 'p1',
@@ -35,5 +35,15 @@ describe('rating', () => {
 
   it('rates package pricing by whole packages', () => {
     expect(rateMeter({ model: 'package', packageSize: '100', packagePrice: '2' }, '101')).toBe(400n);
+  });
+
+  it('refuses a volume plan without an open-ended last tier', () => {
+    const rule: MeterRule = { model: 'volume', tiers: [{ upTo: '1000', unitPrice: '0.01' }] };
+    expect(() => rateMeter(rule, '5000')).toThrow(/open-ended/);
+  });
+
+  it('refuses a graduated plan without an open-ended last tier', () => {
+    const rule: MeterRule = { model: 'graduated', tiers: [{ upTo: '1000', unitPrice: '0.01' }] };
+    expect(() => rateMeter(rule, '5000')).toThrow(/open-ended/);
   });
 });
