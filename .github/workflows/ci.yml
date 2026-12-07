@@ -7,12 +7,14 @@ jobs:
       postgres:
         image: postgres:16
         env:
-          POSTGRES_PASSWORD: x
+          POSTGRES_USER: meterflow
+          POSTGRES_PASSWORD: meterflow
+          POSTGRES_DB: meterflow
         ports: ["5432:5432"]
         options: >-
-          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-retries 10
+          --health-cmd "pg_isready -U meterflow" --health-interval 5s --health-retries 10
     env:
-      DATABASE_URL: postgres://postgres:x@localhost:5432/postgres
+      TEST_DATABASE_URL: postgres://meterflow:meterflow@localhost:5432/meterflow
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
