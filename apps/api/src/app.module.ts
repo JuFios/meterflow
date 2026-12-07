@@ -1,5 +1,6 @@
 import { Controller, Get, MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
 import { ApiController } from './api.controller';
+import { ApiKeysService } from './api-keys.service';
 import { ApiKeyGuard } from './auth';
 import { Db } from './db';
 import { EventsService } from './events.service';
@@ -17,7 +18,7 @@ class HealthController {
 
 @Module({
   controllers: [ApiController, HealthController],
-  providers: [Db, ApiKeyGuard, EventsService, InvoiceService, WebhooksService],
+  providers: [Db, ApiKeysService, ApiKeyGuard, EventsService, InvoiceService, WebhooksService],
 })
 export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer): void {

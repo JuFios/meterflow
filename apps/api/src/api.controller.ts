@@ -1,4 +1,5 @@
-import { BadRequestException, Body, Controller, Get, Param, ParseIntPipe, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, HttpCode, Param, ParseIntPipe, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { ApiKeysService } from './api-keys.service';
 import { ApiKeyGuard, type TenantRequest } from './auth';
 import { Db } from './db';
 import { EventsService } from './events.service';
@@ -14,6 +15,7 @@ export class ApiController {
     private readonly events: EventsService,
     private readonly invoices: InvoiceService,
     private readonly webhooks: WebhooksService,
+    private readonly apiKeys: ApiKeysService,
   ) {}
 
   @Post('events')
@@ -67,4 +69,33 @@ export class ApiController {
   listWebhooks(@Req() req: TenantRequest) {
     return this.webhooks.listEndpoints(req.tenantId);
   }
+
+  @Post('api-keys')
+  createApiKey(@Req() req: TenantRequest, @Body() body: { name?: unknown }) {
+    const name = body?.name;
+    if (name !== undefined && !isValidKeyName(name)) {
+      throw new BadRequestException('name must be a string of at most 100 characters without control characters');
+    }
+    return this.apiKeys.create(req.tenantId, name ?? '');
+  }
+
+  @Get('api-keys')
+  listApiKeys(@Req() req: TenantRequest) {
+    return this.apiKeys.list(req.tenantId);
+  }
+
+  @Post('api-keys/:id/revoke')
+  @HttpCode(200)
+  revokeApiKey(@Req() req: TenantRequest, @Param('id') id: string) {
+    return this.apiKeys.revoke(req.tenantId, id);
+  }
+}
+
+function isValidKeyName(name: unknown): name is string {
+  if (typeof name !== 'string' || name.length > 100) return false;
+  for (let i = 0; i < name.length; i++) {
+    const code = name.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return false;
+  }
+  return true;
 }

@@ -24,13 +24,16 @@ or locally:
     npm start -w @meterflow/api
     npm run dev -w @meterflow/web
 
-Demo API keys with `SEED_DEMO=true`: `mk_acme_demo` and `mk_globex_demo` (header `x-api-key`).
+Demo API keys with `SEED_DEMO=true` (header `x-api-key`), for local development only:
+
+- Acme: `mf_acacacacacac0001_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef`
+- Globex: `mf_6b6b6b6b6b6b0002_fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210`
 
 Configuration: copy `.env.example` to `.env`; `npm start`, `npm run migrate` and the tests read it, and variables already set in the environment take precedence. Web: `apps/web/.env.example`.
 
 ### Database migrations
 
-Schema changes are numbered SQL files in `apps/api/migrations`, applied in order by a small runner that records the version and checksum of each file in `schema_migrations`. The runner refuses edited, missing or out-of-order files and serialises concurrent runs with an advisory lock. Migrations are forward-only and each file runs in one transaction, so a file must not contain its own `BEGIN`/`COMMIT` or statements that cannot run inside a transaction (such as `CREATE INDEX CONCURRENTLY`). `0001_baseline.sql` is the starter schema. `0002_exact_quantities.sql` rewrites `usage_events` to change the quantity type; Postgres holds an exclusive lock on the table meanwhile, so event ingestion waits – about 21 s for the 5-million-event bench data on a laptop. On a live system this would be done in steps (new column, backfill in batches, switch). `0003_tenant_foreign_keys.sql` makes every reference stay within one tenant (found issue 10); it refuses to run if existing rows already cross tenants. A database created by the old start-up `CREATE TABLE IF NOT EXISTS` code is not adopted; recreate it (`docker compose down -v`, then up again).
+Schema changes are numbered SQL files in `apps/api/migrations`, applied in order by a small runner that records the version and checksum of each file in `schema_migrations`. The runner refuses edited, missing or out-of-order files and serialises concurrent runs with an advisory lock. Migrations are forward-only and each file runs in one transaction, so a file must not contain its own `BEGIN`/`COMMIT` or statements that cannot run inside a transaction (such as `CREATE INDEX CONCURRENTLY`). `0001_baseline.sql` is the starter schema. `0002_exact_quantities.sql` rewrites `usage_events` to change the quantity type; Postgres holds an exclusive lock on the table meanwhile, so event ingestion waits – about 21 s for the 5-million-event bench data on a laptop. On a live system this would be done in steps (new column, backfill in batches, switch). `0003_tenant_foreign_keys.sql` makes every reference stay within one tenant (found issue 10); it refuses to run if existing rows already cross tenants. `0004_api_keys.sql` moves API keys to a public id plus a hashed secret; keys issued by the starter keep working as legacy keys (see API keys below). A database created by the old start-up `CREATE TABLE IF NOT EXISTS` code is not adopted; recreate it (`docker compose down -v`, then up again).
 
 ## API
 
@@ -42,8 +45,17 @@ Schema changes are numbered SQL files in `apps/api/migrations`, applied in order
 | POST | `/v1/invoices/run` | `{ month: "2026-11" }` – bill every subscribed customer; each invoice emits an `invoice.finalized` webhook whose `totalCents` is integer cents as a decimal string (`"4901"`) |
 | GET | `/v1/invoices`, `/v1/invoices/:id` | invoices; amounts are integer cents and line quantities decimal strings |
 | POST/GET | `/v1/webhooks` | webhook endpoints |
+| POST | `/v1/api-keys` | `{ name? }` – issue a new API key; the response is the only time the full key is shown |
+| GET | `/v1/api-keys` | the tenant's keys (id, prefix, name, created, last used, revoked), never their secrets |
+| POST | `/v1/api-keys/:id/revoke` | revoke a key at once; revoking the tenant's last active key is refused with 409 |
 
 Webhook deliveries carry `x-meterflow-signature`: hex HMAC-SHA256 of the raw body. `billing-core` also provides the timestamped scheme the dispatcher is moving to: `signWebhook` produces `t=<unix seconds>,v1=<HMAC of "t.body">` with one `v1` per active secret (for rotation), and `verifyWebhook` accepts it only within 5 minutes of the receiver's clock (replay protection), comparing in constant time.
+
+### API keys
+
+A key looks like `mf_<id>_<secret>`: the id is 16 hex characters and public (it names the key in lists and in revoke requests), the secret is 64 hex characters (256 random bits). The database stores the id and the SHA-256 of the secret, never the secret itself, and the server compares hashes in constant time. A revoked key stops working on its next request. To rotate a key, issue a new one, switch clients to it, then revoke the old one. `last_used_at` is updated at most once a minute per key, so authentication does not write on every request.
+
+Keys issued by the starter (any key not starting with `mf_`) keep working after `0004`: they are listed as `legacy` keys and can be revoked. Their length and randomness are unknown, so a hash of them is only as strong as the key itself – rotate them to `mf_` keys.
 
 ## Performance baseline (starter schema)
 
