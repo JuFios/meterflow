@@ -115,4 +115,26 @@ describe('rating', () => {
       expect(rateMeter(rule, '1100000')).toBe(218000n);
     });
   });
+
+  describe('boundaries', () => {
+    it('volume charge drops above the bound when the next tier is cheaper (volume cliff)', () => {
+      const rule: MeterRule = {
+        model: 'volume',
+        tiers: [
+          { upTo: '1000', unitPrice: '0.01' },
+          { upTo: null, unitPrice: '0.008' },
+        ],
+      };
+      expect(rateMeter(rule, '1000')).toBe(1000n);
+      expect(rateMeter(rule, '999.999999')).toBe(1000n);
+      expect(rateMeter(rule, '1000.000001')).toBe(800n);
+    });
+
+    it('charges whole packages, rounding partial packages up', () => {
+      const rule: MeterRule = { model: 'package', packageSize: '100', packagePrice: '2' };
+      expect(rateMeter(rule, '0')).toBe(0n);
+      expect(rateMeter(rule, '100')).toBe(200n);
+      expect(rateMeter(rule, '100.000001')).toBe(400n);
+    });
+  });
 });

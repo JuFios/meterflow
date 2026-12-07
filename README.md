@@ -86,6 +86,17 @@ is already an index-only scan; its problem is correctness (the index is not uniq
 | 1,100,000 API calls (first 100,000 free, then $0.0023 up to 1,000,000, then $0.0011) | 218,000 c | 218,000 c |
 | credit for 15 of 29 days of 3000 c | −1551.72 c | −1552 c |
 
+Property tests (`packages/billing-core/test/rating.properties.spec.ts`, `fast-check`, random plans and usage) check the rating rules:
+
+| Property | Models |
+|---|---|
+| the lines of an invoice add up to its total | all four |
+| the charge does not depend on how usage is split into events or in which order they are summed | all four |
+| the charge never decreases when usage grows | per-unit, graduated, package |
+| one more micro-unit at a tier bound changes the charge by at most one cent | graduated |
+
+Volume pricing is deliberately not monotonic or continuous: the whole quantity is priced at the tier it falls into, so with a cheaper next tier 1,000.000001 units cost less than 1,000 (800 c instead of 1,000 c with $0.01 up to 1,000 and $0.008 above). That drop is what the volume model means, so it is pinned by explicit tests instead of hidden by a floor price the tenant never defined. Package pricing is a step function: monotonic, but it jumps by one package price at every package boundary.
+
 ## Time policy
 
 - All billing time is UTC. A billing period is a calendar month in UTC, `[YYYY-MM-01T00:00Z, first day of the next month 00:00Z)`. Nothing depends on the time zone of the server process or of the database session; CI runs the whole suite under four time zones (`npm run test:tz`).
