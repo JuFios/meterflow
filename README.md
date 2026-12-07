@@ -137,6 +137,14 @@ Defects found in the starter code. Each one has a test that failed on the starte
 - **Fix:** the share is `amount × days / days in that UTC month`, computed on integers and rounded once, half away from zero. Segments must start and end at midnight UTC inside one month; anything else is rejected instead of producing a silently wrong amount.
 - **Alternatives considered:** prorating by seconds (exact, but gives fractions of a day that customers and the task's "days of the specific month" do not expect); an average month of 30.44 days (still wrong for every real month).
 
+### 6. Webhook signatures were compared in variable time
+
+- **What:** `verify` in `packages/billing-core/src/signing.ts` compared the expected HMAC with the received one using `===`, which stops at the first differing character.
+- **Why it is dangerous:** the response time of a receiver that uses this helper depends on how many leading characters of a forged signature are right. With enough requests an attacker can learn a valid signature for a body of their choice byte by byte, without knowing the secret.
+- **Reproduce:** `packages/billing-core/test/signing.spec.ts` – "compares signatures in constant time" (checks that `crypto.timingSafeEqual` is used; timing itself is too noisy for a reliable unit test). Run `npm test`.
+- **Fix:** the received signature must be 64 hex characters, otherwise `verify` returns `false`; both values are decoded and compared with `crypto.timingSafeEqual`. The format check comes first because `Buffer.from(x, 'hex')` silently stops at the first non-hex character.
+- **Alternatives considered:** comparing HMACs of both values with a random key ("double HMAC"; also constant time, but harder to read and needs a key); a hand-written XOR loop (easy to get wrong, and the JIT may short-circuit it).
+
 ## Changed tests
 
 Existing tests changed in this repository, and why:
