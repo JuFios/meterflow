@@ -6,13 +6,14 @@ const valid = { idempotencyKey: 'k1', customerId: CUSTOMER, meter: 'api_calls', 
 
 describe('EventsService.ingest', () => {
   it('rejects events with a non-positive quantity', async () => {
-    const svc = new EventsService({ pool: { query: jest.fn() } } as never);
+    const svc = new EventsService({ pool: { query: jest.fn(async () => ({ rows: [{ id: CUSTOMER }], rowCount: 1 })) } } as never);
     await expect(svc.ingest('t', [{ ...valid, quantity: 0 }])).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('is idempotent under concurrent submissions of the same key', async () => {
     const rows: string[] = [];
     const query = jest.fn(async (sql: string, params: string[]) => {
+      if (sql.includes('FROM customers')) return { rows: [{ id: CUSTOMER }], rowCount: 1 };
       if (sql.startsWith('SELECT')) return { rowCount: rows.includes(params[1]) ? 1 : 0 };
       rows.push(params[1]);
       return { rowCount: 1 };

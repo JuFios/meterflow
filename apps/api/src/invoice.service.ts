@@ -33,8 +33,8 @@ export class InvoiceService {
       const id = Number(inv.rows[0].id);
       for (const line of rated.lines) {
         await this.db.pool.query(
-          `INSERT INTO invoice_lines (invoice_id, description, quantity, amount_cents) VALUES ($1, $2, $3, $4)`,
-          [id, line.description, line.quantity, line.amountCents.toString()],
+          `INSERT INTO invoice_lines (tenant_id, invoice_id, description, quantity, amount_cents) VALUES ($1, $2, $3, $4, $5)`,
+          [tenantId, id, line.description, line.quantity, line.amountCents.toString()],
         );
       }
       await this.db.pool.query(`INSERT INTO outbox (tenant_id, type, payload) VALUES ($1, 'invoice.finalized', $2)`, [

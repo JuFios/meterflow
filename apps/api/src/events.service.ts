@@ -8,6 +8,8 @@ const QUANTITY_PATTERN = /^\d{1,14}(\.\d{1,6})?$/;
 // a longer one may already have been changed (99999999999999.99 arrives as 99999999999999.98).
 const MAX_SIGNIFICANT_DIGITS = 15;
 
+const STRICT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function isExactQuantity(quantity: number): boolean {
   const text = String(quantity);
   return QUANTITY_PATTERN.test(text) && text.replace('.', '').replace(/^0+/, '').length <= MAX_SIGNIFICANT_DIGITS;
@@ -32,8 +34,19 @@ export class EventsService {
   async ingest(tenantId: string, raw: unknown[]): Promise<{ accepted: number; duplicates: number }> {
     let accepted = 0;
     let duplicates = 0;
+    const candidateIds = new Set<string>();
+    for (const item of raw) {
+      const id = (item as Partial<UsageEvent> | null)?.customerId;
+      if (typeof id === 'string' && STRICT_UUID.test(id)) candidateIds.add(id.toLowerCase());
+    }
+    const known = await this.db.pool.query<{ id: string }>(
+      `SELECT id FROM customers WHERE tenant_id = $1 AND id = ANY($2::uuid[])`,
+      [tenantId, [...candidateIds]],
+    );
+    const knownIds = new Set(known.rows.map((r) => r.id.toLowerCase()));
     for (let i = 0; i < raw.length; i++) {
       const e = validate(raw[i] as Partial<UsageEvent>, i);
+      if (!knownIds.has(e.customerId.toLowerCase())) throw new BadRequestException(`events[${i}]: unknown customer`);
       const existing = await this.db.pool.query(
         `SELECT 1 FROM usage_events WHERE tenant_id = $1 AND idempotency_key = $2`,
         [tenantId, e.idempotencyKey],

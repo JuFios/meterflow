@@ -30,7 +30,7 @@ Configuration: copy `.env.example` to `.env`; `npm start`, `npm run migrate` and
 
 ### Database migrations
 
-Schema changes are numbered SQL files in `apps/api/migrations`, applied in order by a small runner that records the version and checksum of each file in `schema_migrations`. The runner refuses edited, missing or out-of-order files and serialises concurrent runs with an advisory lock. Migrations are forward-only and each file runs in one transaction, so a file must not contain its own `BEGIN`/`COMMIT` or statements that cannot run inside a transaction (such as `CREATE INDEX CONCURRENTLY`). `0001_baseline.sql` is the starter schema. `0002_exact_quantities.sql` rewrites `usage_events` to change the quantity type; Postgres holds an exclusive lock on the table meanwhile, so event ingestion waits – about 21 s for the 5-million-event bench data on a laptop. On a live system this would be done in steps (new column, backfill in batches, switch). A database created by the old start-up `CREATE TABLE IF NOT EXISTS` code is not adopted; recreate it (`docker compose down -v`, then up again).
+Schema changes are numbered SQL files in `apps/api/migrations`, applied in order by a small runner that records the version and checksum of each file in `schema_migrations`. The runner refuses edited, missing or out-of-order files and serialises concurrent runs with an advisory lock. Migrations are forward-only and each file runs in one transaction, so a file must not contain its own `BEGIN`/`COMMIT` or statements that cannot run inside a transaction (such as `CREATE INDEX CONCURRENTLY`). `0001_baseline.sql` is the starter schema. `0002_exact_quantities.sql` rewrites `usage_events` to change the quantity type; Postgres holds an exclusive lock on the table meanwhile, so event ingestion waits – about 21 s for the 5-million-event bench data on a laptop. On a live system this would be done in steps (new column, backfill in batches, switch). `0003_tenant_foreign_keys.sql` makes every reference stay within one tenant (found issue 10); it refuses to run if existing rows already cross tenants. A database created by the old start-up `CREATE TABLE IF NOT EXISTS` code is not adopted; recreate it (`docker compose down -v`, then up again).
 
 ## API
 
@@ -213,6 +213,14 @@ Defects found in the starter code. Each one has a test that failed on the starte
 - **Fix:** the invoice is selected by tenant and id; its lines are read only after that. Another tenant's invoice answers 404, the same as a missing one, so the response does not reveal that the id exists.
 - **Alternatives considered:** answering 403 for another tenant's invoice (confirms the id exists); random invoice ids instead of sequential ones (makes guessing harder but leaves the missing check in place).
 
+### 10. Usage could be recorded for another tenant's customer
+
+- **What:** `POST /v1/events` checked only that `customerId` looked like a UUID. A tenant could record usage for a customer of another tenant, or for a customer that does not exist, and the event was stored under the caller's tenant. Nothing in the schema tied an event's customer to its tenant: `usage_events` had no foreign key at all.
+- **Why it is dangerous:** usage crosses the tenant boundary on the write path. Events pointing at another tenant's customer mix two tenants' data in one place, and events for customers that do not exist are accepted but can never be billed – the producer believes they were counted.
+- **Reproduce:** `apps/api/test/integration/tenant-isolation.spec.ts` – "refuses usage for a customer the caller does not have (another tenant's customer)" and "(a customer that does not exist)". Run `npm test`; on the starter code the request is accepted with 201.
+- **Fix:** in code, ingestion loads the caller's customers among the batch's ids in one query and rejects an unknown one with 400 `events[i]: unknown customer` – the same answer for another tenant's customer and for a missing one, so it does not reveal which ids exist. In the database, migration `0003_tenant_foreign_keys.sql` adds tenant-consistent foreign keys: `usage_events`, `subscriptions` and `invoices` reference `customers (tenant_id, id)`, subscriptions reference `plans (tenant_id, id)`, and `invoice_lines` gets its own `tenant_id` and references `invoices (tenant_id, id)`. A row can therefore only point at a parent of its own tenant, whatever the code does. The migration refuses to run if existing rows already cross tenants, instead of deleting them.
+- **Alternatives considered:** only the code check (a later code path could forget it); single-column foreign keys to `customers (id)` (catch missing customers but not another tenant's); relying on row-level security (it checks the row's own `tenant_id`, which here is the caller's – it cannot see that the referenced customer belongs to someone else).
+
 ## Changed tests
 
 Existing tests changed in this repository, and why:
@@ -222,6 +230,7 @@ Existing tests changed in this repository, and why:
 - `packages/billing-core/test/rating.spec.ts` – the body of "rounds per-unit charges to whole cents" rates 1.005 units at $1 and 0.3 GB at $0.023 instead of 3 units at $0.50, which needed no rounding (found issue 8).
 - `apps/api/test/integration/baseline.spec.ts` – now applies only the baseline migration, so it keeps checking the starter schema after later migrations change it; its test "runs the starter code unchanged on the migrated schema" is removed because the starter code it ran has since been fixed.
 - `packages/billing-core/test/period.spec.ts` – the `try/catch` around the assertion of "excludes the next period start from the current period" is removed; it made the test pass regardless of the result (found issue 2).
+- `apps/api/test/events.spec.ts` – the mocked database now also answers the customer lookup that ingestion makes before writing (found issue 10); test names and assertions are unchanged.
 
 ## Checks
 
