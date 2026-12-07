@@ -71,6 +71,20 @@ continues with `idempotency_key`. The cost grows with the total number of events
 with the customer's own usage, and the billing run repeats it for every customer. The idempotency lookup
 is already an index-only scan; its problem is correctness (the index is not unique), not speed.
 
+## Time policy
+
+- All billing time is UTC. A billing period is a calendar month in UTC, `[YYYY-MM-01T00:00Z, first day of the next month 00:00Z)`. Nothing depends on the time zone of the server process or of the database session; CI runs the whole suite under four time zones (`npm run test:tz`).
+- Intervals are half-open everywhere – periods and usage queries: the start belongs to the interval, the end already to the next one, so every instant belongs to exactly one period.
+- Instants with an offset are converted to UTC before the period is chosen.
+
+| Event time | Billing period | Why |
+|---|---|---|
+| `2026-11-30T23:59:59.999Z` | 2026-11 | before the end; the end is exclusive |
+| `2026-12-01T00:00:00Z` | 2026-12 | the start is inclusive |
+| `2026-12-01T01:30:00+02:00` | 2026-11 | = `2026-11-30T23:30Z` |
+| `2026-11-30T20:00:00-05:00` | 2026-12 | = `2026-12-01T01:00Z` |
+| `2028-02-29T12:00:00Z` | 2028-02 (29 days) | leap year |
+
 ## Found issues
 
 Defects found in the starter code. Each one has a test that failed on the starter code and passes after the fix; the history shows the failing test as its own commit, followed by the fix.
@@ -90,6 +104,14 @@ Defects found in the starter code. Each one has a test that failed on the starte
 - **Reproduce:** remove the `try/catch` (commit `test(billing-core): let the period-boundary test fail when the end is included`) and run `npm test` against the starter code: the test fails.
 - **Fix:** the `try/catch` is removed; the test now fails if the end of a period is included, and passes after the fix of issue 1.
 - **Alternatives considered:** deleting the test (loses the only check of the boundary).
+
+### 3. The billed month depended on the server's time zone
+
+- **What:** `periodFor` in `packages/billing-core/src/period.ts` built the month from local date fields (`new Date(year, month, 1)`), and the invoice run parsed `"2026-11"` as local time. On a server in `America/Los_Angeles` November ran from `2026-11-01T07:00Z` to `2026-12-01T08:00Z`.
+- **Why it is dangerous:** the same events produce different invoices depending on where the API runs. Usage in the first hours of a month in UTC is billed in the previous month or not at all, and two API instances in different zones disagree about the same invoice.
+- **Reproduce:** `packages/billing-core/test/period.spec.ts` – "puts an instant into its UTC calendar month"; `apps/api/test/integration/billing-periods.spec.ts` – "bills the first and last minutes of the month in that month whatever the server time zone". The tests pass under `TZ=UTC`, where local time and UTC coincide, and fail on the starter code under any zone whose UTC offset is not zero at the start of the month (zones such as `Europe/London` sit at UTC in November and pass too): `TZ=America/Los_Angeles npm test` (or `npm run test:tz`, which CI runs).
+- **Fix:** periods are computed with UTC date functions only; the invoice run uses `monthPeriod("YYYY-MM")`, which validates the month and builds the UTC period directly.
+- **Alternatives considered:** pinning the process to `TZ=UTC` in Docker and CI (hides the bug instead of removing it, and breaks again on any machine without that setting); a time zone per tenant (optional in the task and not done here; it would change what "a month" means per tenant, not remove the dependency on the server zone).
 
 ## Changed tests
 

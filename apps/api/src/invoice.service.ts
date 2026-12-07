@@ -1,5 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { periodFor, ratePlan, type Plan } from '@meterflow/billing-core';
+import { monthPeriod, ratePlan, type Plan } from '@meterflow/billing-core';
 import { Db } from './db';
 import { EventsService } from './events.service';
 
@@ -12,7 +12,7 @@ export class InvoiceService {
 
   /** Generates one invoice per subscribed customer for the month, e.g. "2026-11". */
   async run(tenantId: string, month: string): Promise<{ invoiceIds: number[] }> {
-    const period = periodFor(new Date(`${month}-15T12:00:00`));
+    const period = monthPeriod(month);
     const { rows: subs } = await this.db.pool.query<{ customer_id: string; plan_id: string; definition: Plan }>(
       `SELECT s.customer_id, s.plan_id, p.definition
          FROM subscriptions s JOIN plans p ON p.tenant_id = s.tenant_id AND p.id = s.plan_id
