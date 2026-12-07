@@ -205,6 +205,14 @@ Defects found in the starter code. Each one has a test that failed on the starte
 - **Fix:** the test now rates 1.005 units at $1 (exactly half a cent over 100) and 0.3 GB at $0.023 (0.69 cents), so it checks both the precision and the rounding rule.
 - **Alternatives considered:** keeping the old case next to the new ones (it checks nothing a whole-cent case does not already check).
 
+### 9. Any tenant could read any invoice
+
+- **What:** `InvoiceService.get` in `apps/api/src/invoice.service.ts` took the caller's tenant id and ignored it (`get(_tenantId, id)`), selecting the invoice by `id` alone. `GET /v1/invoices/:id` returned another tenant's invoice, lines included.
+- **Why it is dangerous:** invoice ids are sequential, so any tenant could read every other tenant's customers, usage and amounts by counting from 1.
+- **Reproduce:** `apps/api/test/integration/tenant-isolation.spec.ts` – "does not show one tenant's invoice to another" (Globex requests an Acme invoice). Run `npm test`; on the starter code it gets 200 instead of 404.
+- **Fix:** the invoice is selected by tenant and id; its lines are read only after that. Another tenant's invoice answers 404, the same as a missing one, so the response does not reveal that the id exists.
+- **Alternatives considered:** answering 403 for another tenant's invoice (confirms the id exists); random invoice ids instead of sequential ones (makes guessing harder but leaves the missing check in place).
+
 ## Changed tests
 
 Existing tests changed in this repository, and why:

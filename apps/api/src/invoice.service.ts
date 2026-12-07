@@ -55,8 +55,9 @@ export class InvoiceService {
     return rows;
   }
 
-  async get(_tenantId: string, id: number) {
-    const { rows } = await this.db.pool.query(`SELECT * FROM invoices WHERE id = $1`, [id]);
+  async get(tenantId: string, id: number) {
+    const { rows } = await this.db.pool.query(`SELECT * FROM invoices WHERE tenant_id = $1 AND id = $2`, [tenantId, id]);
+    // Another tenant's invoice is reported exactly like a missing one, so its existence does not leak.
     if (rows.length === 0) throw new NotFoundException();
     const lines = await this.db.pool.query(`SELECT description, quantity, amount_cents FROM invoice_lines WHERE invoice_id = $1`, [id]);
     return { ...rows[0], lines: lines.rows };
