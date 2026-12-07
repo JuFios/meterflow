@@ -7,7 +7,7 @@ import { api, money } from '../../api';
 interface Detail {
   id: string;
   total_cents: string;
-  lines: { description: string; quantity: number; amount_cents: string }[];
+  lines: { description: string; quantity: string; amount_cents: string }[];
 }
 
 export default function InvoicePage() {

@@ -1,15 +1,20 @@
-import { EventsService } from '../../src/events.service';
-import { DEMO, seedDemo } from '../../src/seed';
-import { TestDatabase, asDb, createTestDatabase } from './support/test-db';
+import * as fs from 'fs';
+import { migrate } from '../../src/migrations/runner';
+import { migrationsDirUpTo } from './support/migrations-dir';
+import { TestDatabase, createTestDatabase } from './support/test-db';
 
 describe('baseline migration', () => {
   let db: TestDatabase;
+  let dir: string;
 
   beforeEach(async () => {
-    db = await createTestDatabase();
+    db = await createTestDatabase({ migrated: false });
+    dir = migrationsDirUpTo(1);
+    await migrate(db.pool, { dir });
   });
 
   afterEach(async () => {
+    fs.rmSync(dir, { recursive: true, force: true });
     await db.drop();
   });
 
@@ -46,28 +51,6 @@ describe('baseline migration', () => {
     );
     expect(idx.rows).toHaveLength(1);
     expect(idx.rows[0].indexdef).not.toContain('UNIQUE');
-  });
-
-  it('runs the starter code unchanged on the migrated schema', async () => {
-    await seedDemo(db.pool);
-    const svc = new EventsService(asDb(db.pool));
-    const res = await svc.ingest(DEMO.acme, [
-      {
-        idempotencyKey: 'baseline-1',
-        customerId: DEMO.acmeCustomer,
-        meter: 'api_calls',
-        quantity: 5,
-        occurredAt: '2026-11-02T10:00:00Z',
-      },
-    ]);
-    expect(res).toEqual({ accepted: 1, duplicates: 0 });
-    const usage = await svc.usage(
-      DEMO.acme,
-      DEMO.acmeCustomer,
-      new Date('2026-11-01T00:00:00Z'),
-      new Date('2026-12-01T00:00:00Z'),
-    );
-    expect(usage).toEqual({ api_calls: '5' });
   });
 
   it('records the baseline as version 1', async () => {

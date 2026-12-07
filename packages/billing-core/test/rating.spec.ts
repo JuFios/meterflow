@@ -61,4 +61,53 @@ describe('rating', () => {
     const rule: MeterRule = { model: 'graduated', tiers: [{ upTo: '1000', unitPrice: '0.01' }] };
     expect(() => rateMeter(rule, '5000')).toThrow(/open-ended/);
   });
+
+  describe('exact arithmetic', () => {
+    const rules: MeterRule[] = [
+      { model: 'per_unit', unitPrice: '0.5' },
+      {
+        model: 'graduated',
+        tiers: [
+          { upTo: '10', unitPrice: '1' },
+          { upTo: null, unitPrice: '2' },
+        ],
+      },
+      {
+        model: 'volume',
+        tiers: [
+          { upTo: '10', unitPrice: '1' },
+          { upTo: null, unitPrice: '2' },
+        ],
+      },
+      { model: 'package', packageSize: '100', packagePrice: '2' },
+    ];
+
+    it('rates zero usage as zero for every model', () => {
+      for (const rule of rules) expect(rateMeter(rule, '0')).toBe(0n);
+    });
+
+    it('rejects a negative quantity', () => {
+      for (const rule of rules) expect(() => rateMeter(rule, '-1')).toThrow(RangeError);
+    });
+
+    it('keeps full precision for very large decimal quantities', () => {
+      expect(rateMeter({ model: 'per_unit', unitPrice: '1000' }, '12345678901234.567891')).toBe(
+        1234567890123456789n,
+      );
+    });
+
+    it('rates the seed api_calls tiers exactly at the tier boundaries', () => {
+      const rule: MeterRule = {
+        model: 'graduated',
+        tiers: [
+          { upTo: '100000', unitPrice: '0' },
+          { upTo: '1000000', unitPrice: '0.0023' },
+          { upTo: null, unitPrice: '0.0011' },
+        ],
+      };
+      expect(rateMeter(rule, '100000')).toBe(0n);
+      expect(rateMeter(rule, '1000000')).toBe(207000n);
+      expect(rateMeter(rule, '1100000')).toBe(218000n);
+    });
+  });
 });

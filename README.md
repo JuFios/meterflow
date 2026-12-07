@@ -30,17 +30,17 @@ Configuration: copy `.env.example` to `.env`; `npm start`, `npm run migrate` and
 
 ### Database migrations
 
-Schema changes are numbered SQL files in `apps/api/migrations`, applied in order by a small runner that records the version and checksum of each file in `schema_migrations`. The runner refuses edited, missing or out-of-order files and serialises concurrent runs with an advisory lock. Migrations are forward-only and each file runs in one transaction, so a file must not contain its own `BEGIN`/`COMMIT` or statements that cannot run inside a transaction (such as `CREATE INDEX CONCURRENTLY`). `0001_baseline.sql` is the starter schema. A database created by the old start-up `CREATE TABLE IF NOT EXISTS` code is not adopted; recreate it (`docker compose down -v`, then up again).
+Schema changes are numbered SQL files in `apps/api/migrations`, applied in order by a small runner that records the version and checksum of each file in `schema_migrations`. The runner refuses edited, missing or out-of-order files and serialises concurrent runs with an advisory lock. Migrations are forward-only and each file runs in one transaction, so a file must not contain its own `BEGIN`/`COMMIT` or statements that cannot run inside a transaction (such as `CREATE INDEX CONCURRENTLY`). `0001_baseline.sql` is the starter schema. `0002_exact_quantities.sql` rewrites `usage_events` to change the quantity type; Postgres holds an exclusive lock on the table meanwhile, so event ingestion waits – about 21 s for the 5-million-event bench data on a laptop. On a live system this would be done in steps (new column, backfill in batches, switch). A database created by the old start-up `CREATE TABLE IF NOT EXISTS` code is not adopted; recreate it (`docker compose down -v`, then up again).
 
 ## API
 
 | Method | Path | Purpose |
 |---|---|---|
-| POST | `/v1/events` | `{ events: [{ idempotencyKey, customerId, meter, quantity, occurredAt }] }` |
+| POST | `/v1/events` | `{ events: [{ idempotencyKey, customerId, meter, quantity, occurredAt }] }`; `quantity` is a JSON number with at most 14 integer, 6 fractional and 15 significant digits |
 | GET | `/v1/customers`, POST `/v1/customers` | customers |
 | GET | `/v1/customers/:id/usage?from&to` | usage totals per meter, as decimal strings (`{ "api_calls": "1500" }`) |
-| POST | `/v1/invoices/run` | `{ month: "2026-11" }` – bill every subscribed customer |
-| GET | `/v1/invoices`, `/v1/invoices/:id` | invoices |
+| POST | `/v1/invoices/run` | `{ month: "2026-11" }` – bill every subscribed customer; each invoice emits an `invoice.finalized` webhook whose `totalCents` is integer cents as a decimal string (`"4901"`) |
+| GET | `/v1/invoices`, `/v1/invoices/:id` | invoices; amounts are integer cents and line quantities decimal strings |
 | POST/GET | `/v1/webhooks` | webhook endpoints |
 
 Webhook deliveries carry `x-meterflow-signature`: hex HMAC-SHA256 of the raw body.
@@ -70,6 +70,20 @@ The usage query reads every page of `usage_events` to return 811 rows: no index 
 continues with `idempotency_key`. The cost grows with the total number of events of all tenants, not
 with the customer's own usage, and the billing run repeats it for every customer. The idempotency lookup
 is already an index-only scan; its problem is correctness (the index is not unique), not speed.
+
+## Rounding policy
+
+- Prices, tier bounds, package sizes and quantities are exact decimals: decimal strings in plans and in API responses (`"0.0023"`), `numeric` in Postgres. Event quantities arrive as JSON numbers and are accepted only when that number is exactly the decimal the client wrote (see found issue 7). Amounts are integer cents (`bigint`). `billing-core` computes with scaled `BigInt` integers; no value passes through a binary float.
+- Rounding happens **once per invoice line**: the line is computed exactly in dollars and rounded to whole cents at the end. A graduated line adds the exact amounts of all its tiers and rounds once. The invoice total is the sum of the rounded lines, so the lines always add up to the total.
+- The rule is **half away from zero**: half a cent goes up for a charge (100.5 → 101) and down for a credit (−100.5 → −101), so a credit is the exact mirror of the matching charge.
+
+| Line | Exact | Billed |
+|---|---|---|
+| 1.005 units × $1.00 | 100.5 c | 101 c |
+| 0.3 GB × $0.023 | 0.69 c | 1 c |
+| 2 units over two tiers of $0.005 | 1.0 c | 1 c (not 2: tiers are not rounded separately) |
+| 1,100,000 API calls (first 100,000 free, then $0.0023 up to 1,000,000, then $0.0011) | 218,000 c | 218,000 c |
+| credit for 15 of 29 days of 3000 c | −1551.72 c | −1552 c |
 
 ## Time policy
 
@@ -145,12 +159,30 @@ Defects found in the starter code. Each one has a test that failed on the starte
 - **Fix:** the received signature must be 64 hex characters, otherwise `verify` returns `false`; both values are decoded and compared with `crypto.timingSafeEqual`. The format check comes first because `Buffer.from(x, 'hex')` silently stops at the first non-hex character.
 - **Alternatives considered:** comparing HMACs of both values with a random key ("double HMAC"; also constant time, but harder to read and needs a key); a hand-written XOR loop (easy to get wrong, and the JIT may short-circuit it).
 
+### 7. Money was computed with binary floats
+
+- **What:** `rateMeter` multiplied float quantities by float dollar prices and rounded with `Math.round`; graduated tiers were rounded one by one. Usage was stored as `double precision` and summed in JavaScript, and invoice lines stored `double precision` quantities.
+- **Why it is dangerous:** binary floats cannot represent most decimal prices and quantities. 1.005 units at $1 is exactly 100.5 cents, but the float product is 100.49999999999999, billed as 100 instead of 101; 0.1 + 0.2 GB is reported and invoiced as 0.30000000000000004 GB; two half-cent tiers are billed 2 cents instead of 1. Results depend on the order of operations, so the same usage can produce different invoices, and the invoice cannot be defended to an accountant.
+- **Reproduce:** `packages/billing-core/test/rating.spec.ts` – "rounds per-unit charges to whole cents", "rounds a graduated line once, not per tier"; `apps/api/test/integration/money.spec.ts` – "sums fractional usage exactly", "stores the exact quantity on the invoice line". Run `npm test`.
+- **Fix:** see the rounding policy above. `billing-core` rates with exact decimal arithmetic on scaled `BigInt` integers and rounds once per line, half away from zero. Migration `0002_exact_quantities.sql` changes `usage_events.quantity` to `numeric(20,6)` and `invoice_lines.quantity` to `numeric`, and rewrites stored plan prices from JSON numbers to decimal strings (jsonb keeps numbers exact, so the text is the price that was written). Usage is summed in SQL on `numeric`. Ingestion accepts quantities with at most 14 integer and 6 fractional digits, the range of the column, and at most 15 significant digits, the precision a JSON number (a double) keeps exactly, and answers 400 for anything else instead of storing a changed value (1e-7 would be stored as 0, 99999999999999.99 arrives as 99999999999999.98) or failing on overflow; for the same reason the migration stops, rather than rounds, if a stored quantity does not fit.
+- **Alternatives considered:** a decimal library such as `decimal.js` (correct, but a dependency for a few operations that `BigInt` covers); integer micro-dollars everywhere (fixes the precision but limits prices to six decimals and still needs a rounding policy); floats rounded "carefully" (the error is in the representation, rounding later cannot remove it).
+
+### 8. A rounding test exercised no rounding
+
+- **What:** the starter test "rounds per-unit charges to whole cents" rated 3 units at $0.50, exactly 150 cents. Any rounding – or none – passed it.
+- **Why it is dangerous:** the test name promised that rounding was checked, so the float defect (issue 7) went unnoticed.
+- **Reproduce:** the corrected test (commit `test(billing-core): pin half-cent rounding and exact fractional usage`) fails on the starter arithmetic with 100 instead of 101.
+- **Fix:** the test now rates 1.005 units at $1 (exactly half a cent over 100) and 0.3 GB at $0.023 (0.69 cents), so it checks both the precision and the rounding rule.
+- **Alternatives considered:** keeping the old case next to the new ones (it checks nothing a whole-cent case does not already check).
+
 ## Changed tests
 
 Existing tests changed in this repository, and why:
 
 - `packages/billing-core/test/rating.spec.ts` – prices and quantities are now written as decimal strings and amounts as `bigint` cents, because the billing-core interface changed to those types. Test names and asserted values are unchanged.
 - `apps/api/test/integration/baseline.spec.ts` – usage totals are now decimal strings (`'5'` instead of `5`), for the same interface change.
+- `packages/billing-core/test/rating.spec.ts` – the body of "rounds per-unit charges to whole cents" rates 1.005 units at $1 and 0.3 GB at $0.023 instead of 3 units at $0.50, which needed no rounding (found issue 8).
+- `apps/api/test/integration/baseline.spec.ts` – now applies only the baseline migration, so it keeps checking the starter schema after later migrations change it; its test "runs the starter code unchanged on the migrated schema" is removed because the starter code it ran has since been fixed.
 - `packages/billing-core/test/period.spec.ts` – the `try/catch` around the assertion of "excludes the next period start from the current period" is removed; it made the test pass regardless of the result (found issue 2).
 
 ## Checks
