@@ -71,6 +71,24 @@ continues with `idempotency_key`. The cost grows with the total number of events
 with the customer's own usage, and the billing run repeats it for every customer. The idempotency lookup
 is already an index-only scan; its problem is correctness (the index is not unique), not speed.
 
+## Decisions
+
+### Exact rating (task 3.3.2)
+
+- **Options considered for arithmetic:** JavaScript numbers with careful rounding; a decimal library (`decimal.js`, `big.js`); integers scaled to a fixed number of decimals; arbitrary-scale decimals on `BigInt`.
+- **Chosen:** arbitrary-scale decimals on `BigInt` in `billing-core` (`decimal.ts`), with decimal strings at every boundary (plans, API, `pg`) and `numeric` in Postgres. Floats cannot represent most decimal prices, so no rounding step can repair them. A library would work but adds a dependency for four operations. A fixed scale (e.g. micro-dollars) would cap prices like `$0.0000023` per unit.
+- **Rounding level:** per invoice line. Per unit cannot express sub-cent unit prices (`$0.0023` per API call would round to 0). Per invoice leaves lines with fractions of a cent, so "the sum of the lines equals the total" either fails or needs a balancing line. Per line keeps every line in whole cents, makes the total the sum of the lines by construction, and is what a customer can check by hand.
+- **Rounding rule:** half away from zero (half-up for charges). It is the rule accountants and customers expect and it makes credits mirror charges. Banker's rounding has less bias over many lines but is harder to explain on a single invoice.
+- **All four models** (per-unit, graduated, volume, package) are rated by the same exact arithmetic and checked by property tests; plan definitions are validated before rating.
+- **Limits:** decimals are limited to 30 integer and 18 fractional digits; an event quantity is limited to the `numeric(20,6)` column (14 integer and 6 fractional digits) and to the 15 significant digits a JSON number keeps exactly; the ingestion format belongs to event ingestion. Volume pricing is exempt from the monotonicity and continuity properties by definition (see the rounding policy).
+
+### Periods and time (task 3.3.3)
+
+- **Options considered:** server local time (the starter); UTC; a time zone per tenant.
+- **Chosen:** UTC calendar months, half-open `[start, end)`, computed with UTC functions only and tested under four process time zones. Server time zones must not matter; UTC is the only zone every instance, the database and every tenant agree on.
+- **Not done – time zone per tenant** (optional in the task). It would store an IANA zone per tenant, fixed after the first invoice, and compute each tenant's months in that zone (DST months have 743 or 745 hours; proration would still count calendar days). It changes what a period means for every query, aggregate and report, so it was left out in favour of making UTC periods correct everywhere first.
+- **Proration:** by whole days of the specific month, with plan changes at midnight UTC, so the usage split and the base-fee split use the same instant and there is no partial day. A plan change gives a credit for the unused days of the old plan and a charge for the remaining days of the new one, each rounded once, half away from zero. Rejected: a fixed 30-day month (wrong for 8 of 12 months), prorating by seconds (fractions of a day nobody expects on an invoice). Wiring plan changes and the usage split into the invoice run is part of the invoice lifecycle work.
+
 ## Rounding policy
 
 - Prices, tier bounds, package sizes and quantities are exact decimals: decimal strings in plans and in API responses (`"0.0023"`), `numeric` in Postgres. Event quantities arrive as JSON numbers and are accepted only when that number is exactly the decimal the client wrote (see found issue 7). Amounts are integer cents (`bigint`). `billing-core` computes with scaled `BigInt` integers; no value passes through a binary float.
