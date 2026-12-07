@@ -1,24 +1,54 @@
 name: ci
-on: [push, pull_request]
+# Feature branches are checked through their pull request; pushes only to the long-lived branches.
+on:
+  push:
+    branches: [main, solution]
+  pull_request:
+permissions:
+  contents: read
 jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version-file: .nvmrc, cache: npm }
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run build
   test:
     runs-on: ubuntu-latest
     services:
       postgres:
         image: postgres:16
         env:
-          POSTGRES_PASSWORD: x
+          POSTGRES_USER: meterflow
+          POSTGRES_PASSWORD: meterflow
+          POSTGRES_DB: meterflow
         ports: ["5432:5432"]
         options: >-
-          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-retries 10
+          --health-cmd "pg_isready -U meterflow" --health-interval 5s --health-retries 10
     env:
-      DATABASE_URL: postgres://postgres:x@localhost:5432/postgres
+      TEST_DATABASE_URL: postgres://meterflow:meterflow@localhost:5432/meterflow
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 20 }
-      - run: npm install
-      - run: npm run lint
-      - run: npm run typecheck
-      - run: npm test
-      - run: npm run build
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version-file: .nvmrc, cache: npm }
+      - run: npm ci
+      # The whole suite once per time zone (UTC, America/Los_Angeles, Asia/Kathmandu, Pacific/Kiritimati).
+      - run: npm run test:tz
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker compose build
+      - name: migrations apply in the image and the API starts
+        run: |
+          docker compose up -d --wait postgres
+          docker compose run --rm migrate
+          docker compose run --rm migrate | grep 'migrations up to date'
+          docker compose up -d api
+          curl -fsS --retry 20 --retry-all-errors --retry-delay 1 localhost:3001/health
+      - if: always()
+        run: docker compose logs --no-color && docker compose down -v

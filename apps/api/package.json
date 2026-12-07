@@ -4,8 +4,11 @@
   "private": true,
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "start": "node dist/main",
-    "test": "jest"
+    "start": "node --env-file-if-exists=../../.env dist/main",
+    "migrate": "node --env-file-if-exists=../../.env dist/migrate",
+    "test": "jest",
+    "test:unit": "jest --selectProjects unit",
+    "test:integration": "jest --selectProjects integration"
   },
   "dependencies": {
     "@meterflow/billing-core": "*",
@@ -18,9 +21,25 @@
   },
   "devDependencies": { "@nestjs/testing": "^10.3.0", "@types/express": "^4.17.21", "@types/pg": "^8.10.9" },
   "jest": {
-    "moduleFileExtensions": ["js", "json", "ts"],
-    "rootDir": ".",
-    "testRegex": "test/.*\\.spec\\.ts$",
-    "transform": { "^.+\\.ts$": "ts-jest" }
+    "testTimeout": 30000,
+    "projects": [
+      {
+        "displayName": "unit",
+        "moduleFileExtensions": ["js", "json", "ts"],
+        "rootDir": ".",
+        "testRegex": "test/.*\\.spec\\.ts$",
+        "testPathIgnorePatterns": ["/node_modules/", "/test/integration/"],
+        "transform": { "^.+\\.ts$": "ts-jest" }
+      },
+      {
+        "displayName": "integration",
+        "moduleFileExtensions": ["js", "json", "ts"],
+        "rootDir": ".",
+        "testRegex": "test/integration/.*\\.spec\\.ts$",
+        "transform": { "^.+\\.ts$": "ts-jest" },
+        "globalSetup": "<rootDir>/test/integration/support/global-setup.ts",
+        "globalTeardown": "<rootDir>/test/integration/support/global-teardown.ts"
+      }
+    ]
   }
 }

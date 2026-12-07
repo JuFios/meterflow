@@ -2,16 +2,22 @@
   "name": "meterflow",
   "private": true,
   "workspaces": ["packages/*", "apps/*"],
+  "engines": { "node": ">=24 <25" },
   "scripts": {
     "build:core": "npm run build -w @meterflow/billing-core",
     "build": "npm run build:core && npm run build -w @meterflow/api && npm run build -w @meterflow/web",
     "lint": "eslint \"packages/*/{src,test}/**/*.ts\" \"apps/api/{src,test}/**/*.ts\" && npm run lint -w @meterflow/web",
     "typecheck": "npm run build:core && tsc --noEmit -p packages/billing-core/tsconfig.json && tsc --noEmit -p apps/api/tsconfig.json",
-    "test": "npm run build:core && npm test -w @meterflow/billing-core && npm test -w @meterflow/api"
+    "test": "npm run build:core && npm test -w @meterflow/billing-core && npm test -w @meterflow/api",
+    "test:unit": "npm run build:core && npm test -w @meterflow/billing-core && npm run test:unit -w @meterflow/api",
+    "test:integration": "npm run build:core && npm run test:integration -w @meterflow/api",
+    "test:tz": "bash scripts/test-tz.sh",
+    "bench:seed": "docker compose exec -T postgres psql -U meterflow -d meterflow -v ON_ERROR_STOP=1 -f - < bench/seed-starter.sql",
+    "bench:explain": "docker compose exec -T postgres psql -U meterflow -d meterflow -v ON_ERROR_STOP=1 -f - < bench/explain-starter.sql"
   },
   "devDependencies": {
     "@types/jest": "^29.5.12",
-    "@types/node": "^20.11.0",
+    "@types/node": "^24",
     "@typescript-eslint/eslint-plugin": "^7.0.0",
     "@typescript-eslint/parser": "^7.0.0",
     "eslint": "^8.56.0",
