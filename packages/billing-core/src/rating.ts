@@ -1,3 +1,4 @@
+import { validateMeterRule } from './plan';
 import type { DecimalString, InvoiceLine, MeterRule, Plan, RatedInvoice } from './types';
 
 /** Converts a dollar amount for `units` units into whole cents. */
@@ -6,6 +7,7 @@ function cents(units: number, unitPrice: number): number {
 }
 
 export function rateMeter(rule: MeterRule, quantityText: DecimalString): bigint {
+  validateMeterRule(rule);
   const quantity = Number(quantityText);
   switch (rule.model) {
     case 'per_unit':

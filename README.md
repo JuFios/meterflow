@@ -113,6 +113,14 @@ Defects found in the starter code. Each one has a test that failed on the starte
 - **Fix:** periods are computed with UTC date functions only; the invoice run uses `monthPeriod("YYYY-MM")`, which validates the month and builds the UTC period directly.
 - **Alternatives considered:** pinning the process to `TZ=UTC` in Docker and CI (hides the bug instead of removing it, and breaks again on any machine without that setting); a time zone per tenant (optional in the task and not done here; it would change what "a month" means per tenant, not remove the dependency on the server zone).
 
+### 4. Usage above the last tier was free
+
+- **What:** `rateMeter` in `packages/billing-core/src/rating.ts` accepted graduated and volume rules whose tiers all have an upper bound. For a volume rule with tiers up to 1,000 units, 5,000 units matched no tier and were charged `0`; a graduated rule charged the first 1,000 units and ignored the rest. Missing prices fell back to `0` the same way.
+- **Why it is dangerous:** real usage is billed as free without any error, and the customers with the most usage get the biggest discount. Nobody notices until revenue is reconciled.
+- **Reproduce:** `packages/billing-core/test/rating.spec.ts` – "refuses a volume plan without an open-ended last tier" and "refuses a graduated plan without an open-ended last tier". Run `npm test`.
+- **Fix:** `validateMeterRule` (`packages/billing-core/src/plan.ts`) rejects a rule that cannot be rated correctly: graduated and volume tiers need strictly increasing positive bounds and an open-ended last tier, prices must be non-negative decimals, a package size must be positive, and the model must be known. `rateMeter` validates the rule before rating; the error names the offending field.
+- **Alternatives considered:** charging usage above the last bound at the last tier's price (guesses a price the tenant never defined); validating only when a plan is saved (plans are not created through the API yet, and rating must not trust stored data either, so the rule is checked every time it is rated).
+
 ## Changed tests
 
 Existing tests changed in this repository, and why:
