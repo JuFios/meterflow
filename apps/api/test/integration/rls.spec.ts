@@ -1,6 +1,8 @@
 import { Client } from 'pg';
 import { parseApiKey } from '../../src/api-key';
 import { DEMO, DEMO_KEYS, seedDemo } from '../../src/seed';
+import { sealSecret, webhookSecretAad } from '../../src/secret-box';
+import { TEST_WEBHOOK_KEY } from './support/keys';
 import { TestDatabase, createTestDatabase, roleUrl } from './support/test-db';
 
 const TENANT_TABLES = [
@@ -12,6 +14,7 @@ const TENANT_TABLES = [
   'invoices',
   'invoice_lines',
   'webhook_endpoints',
+  'webhook_secrets',
   'outbox',
   'api_keys',
 ];
@@ -52,10 +55,15 @@ describe('roles and row-level security', () => {
         `INSERT INTO invoice_lines (tenant_id, invoice_id, description, quantity, amount_cents) VALUES ($1, $2, 'line', 1, 0)`,
         [tenant, inv.rows[0].id],
       );
-      await db.pool.query(`INSERT INTO webhook_endpoints (tenant_id, url, secret) VALUES ($1, $2, 'whsec_test')`, [
-        tenant,
-        `https://example.test/${n}`,
-      ]);
+      const endpoint = await db.pool.query<{ id: string }>(
+        `INSERT INTO webhook_endpoints (tenant_id, url) VALUES ($1, $2) RETURNING id`,
+        [tenant, `https://example.test/${n}`],
+      );
+      const sealed = sealSecret('whsec_test', TEST_WEBHOOK_KEY, webhookSecretAad(tenant, endpoint.rows[0].id));
+      await db.pool.query(
+        `INSERT INTO webhook_secrets (tenant_id, endpoint_id, ciphertext, nonce, auth_tag) VALUES ($1, $2, $3, $4, $5)`,
+        [tenant, endpoint.rows[0].id, sealed.ciphertext, sealed.nonce, sealed.tag],
+      );
       await db.pool.query(`INSERT INTO outbox (tenant_id, type, payload) VALUES ($1, 'invoice.finalized', '{}')`, [tenant]);
     }
     app = new Client({ connectionString: roleUrl(db.name, 'app') });
@@ -82,6 +90,24 @@ describe('roles and row-level security', () => {
       `SELECT tablename FROM pg_policies WHERE schemaname = 'public' AND policyname = 'tenant_isolation'`,
     );
     expect(policies.rows.map((r) => r.tablename).sort()).toEqual([...TENANT_TABLES].sort());
+  });
+
+  it('every table with a tenant column is covered, so a new one cannot be missed', async () => {
+    const { rows } = await db.pool.query<{ table_name: string }>(
+      `SELECT DISTINCT table_name FROM information_schema.columns
+        WHERE table_schema = 'public' AND column_name = 'tenant_id'`,
+    );
+    const withTenantColumn = rows.map((r) => r.table_name);
+    expect([...withTenantColumn, 'tenants'].sort()).toEqual([...TENANT_TABLES].sort());
+  });
+
+  it('the application role is subject to no policy but the tenant policy', async () => {
+    const { rows } = await db.pool.query<{ tablename: string; policyname: string }>(
+      `SELECT tablename, policyname FROM pg_policies
+        WHERE schemaname = 'public' AND policyname <> 'tenant_isolation'
+          AND roles && ARRAY['public', 'meterflow_app']::name[]`,
+    );
+    expect(rows).toEqual([]);
   });
 
   it('the application role has privileges only on tables that force row-level security', async () => {
@@ -207,5 +233,25 @@ describe('roles and row-level security', () => {
       expect(rows.length).toBeGreaterThan(0);
       expect(rows.every((r) => r.tenant_id === DEMO.acme)).toBe(true);
     });
+  });
+
+  it('the application role cannot read webhook secrets', async () => {
+    await inTenant(app, DEMO.acme, async () => {
+      await expect(app.query('SELECT ciphertext FROM webhook_secrets')).rejects.toMatchObject({ code: '42501' });
+    });
+  });
+
+  it('the worker role reads secrets only of the tenant set in its transaction', async () => {
+    await inTenant(worker, null, async () => {
+      const { rows } = await worker.query('SELECT tenant_id FROM webhook_secrets');
+      expect(rows).toHaveLength(0);
+    });
+    for (const tenant of [DEMO.acme, DEMO.globex]) {
+      await inTenant(worker, tenant, async () => {
+        const { rows } = await worker.query<{ tenant_id: string }>('SELECT tenant_id FROM webhook_secrets');
+        expect(rows.length).toBeGreaterThan(0);
+        expect(rows.every((r) => r.tenant_id === tenant)).toBe(true);
+      });
+    }
   });
 });

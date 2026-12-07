@@ -1,5 +1,7 @@
 import { Pool } from 'pg';
 import { migrate } from './migrations/runner';
+import { loadWebhookSecretKey } from './config';
+import { encryptLegacyWebhookSecrets } from './migrations/legacy-webhook-secrets';
 import { assertServiceRolesRestricted, configureRoleLogins } from './migrations/roles';
 import { seedDemo } from './seed';
 
@@ -21,6 +23,12 @@ async function main(): Promise<void> {
     }
     await assertServiceRolesRestricted(pool);
     await configureRoleLogins(pool, { app: process.env.DATABASE_URL, worker: process.env.WORKER_DATABASE_URL });
+    const key = process.env.WEBHOOK_SECRET_KEY ? loadWebhookSecretKey() : null;
+    const moved = await encryptLegacyWebhookSecrets(pool, key);
+    if (moved) {
+      // eslint-disable-next-line no-console
+      console.log(`encrypted ${moved} stored webhook secrets`);
+    }
     if (process.env.SEED_DEMO === 'true') {
       await seedDemo(pool);
       // eslint-disable-next-line no-console

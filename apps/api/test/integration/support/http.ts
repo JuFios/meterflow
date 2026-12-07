@@ -1,10 +1,12 @@
-import { ConsoleLogger, INestApplication } from '@nestjs/common';
+import { ConsoleLogger, INestApplication, Type } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type { AddressInfo } from 'net';
+import { WEBHOOK_SECRET_KEY } from '../../../src/config';
 import { AppModule } from '../../../src/app.module';
 import { Pool } from 'pg';
 import { Db } from '../../../src/db';
 import { WorkerDb } from '../../../src/worker-db';
+import { TEST_WEBHOOK_KEY } from './keys';
 import { TestDatabase, processTimeZone, roleUrl } from './test-db';
 
 export interface HttpResult {
@@ -23,6 +25,8 @@ export interface RequestOptions {
 
 export interface TestApi {
   request(method: string, path: string, opts?: RequestOptions): Promise<HttpResult>;
+  /** Resolves a provider of the running application, e.g. to call the dispatcher directly. */
+  get<T>(token: Type<T> | symbol): T;
   close(): Promise<void>;
 }
 
@@ -45,7 +49,9 @@ export async function startTestApi(db: TestDatabase, opts: { logs?: boolean } = 
     const builder = Test.createTestingModule({ imports: [AppModule] }).overrideProvider(Db)
       .useFactory({ factory: appDb })
       .overrideProvider(WorkerDb)
-      .useFactory({ factory: workerDb });
+      .useFactory({ factory: workerDb })
+      .overrideProvider(WEBHOOK_SECRET_KEY)
+      .useValue(TEST_WEBHOOK_KEY);
     if (opts.logs) builder.setLogger(new ConsoleLogger());
     const moduleRef = await builder.compile();
     app = moduleRef.createNestApplication();
@@ -82,6 +88,7 @@ export async function startTestApi(db: TestDatabase, opts: { logs?: boolean } = 
       }
       return { status: res.status, body: parsed, text, headers: res.headers };
     },
+    get: <T>(token: Type<T> | symbol) => started.get<T>(token),
     async close() {
       await started.close();
     },

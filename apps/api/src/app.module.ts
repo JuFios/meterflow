@@ -3,6 +3,7 @@ import { ApiController } from './api.controller';
 import { ApiKeysService } from './api-keys.service';
 import { ApiKeyGuard } from './auth';
 import { CustomersService } from './customers.service';
+import { WEBHOOK_SECRET_KEY, loadWebhookSecretKey } from './config';
 import { Db } from './db';
 import { EventsService } from './events.service';
 import { InvoiceService } from './invoice.service';
@@ -23,6 +24,7 @@ class HealthController {
   providers: [
     { provide: Db, useFactory: () => Db.connect() },
     { provide: WorkerDb, useFactory: () => WorkerDb.connect() },
+    { provide: WEBHOOK_SECRET_KEY, useFactory: () => loadWebhookSecretKey() },
     ApiKeysService,
     ApiKeyGuard,
     CustomersService,
