@@ -1,6 +1,9 @@
 import { randomBytes } from 'crypto';
 import { Client, Pool } from 'pg';
 import { Db } from '../../../src/db';
+import { processTimeZone } from '../../support/time-zone';
+
+export { processTimeZone };
 
 export const ADMIN_URL: string =
   process.env.TEST_DATABASE_URL ?? 'postgres://meterflow:meterflow@localhost:5432/meterflow';
@@ -16,21 +19,6 @@ const NAME_PATTERN = /^mf_(test|tpl)_[0-9a-f_]+$/;
 
 function assertSafeName(name: string): void {
   if (!NAME_PATTERN.test(name)) throw new Error(`Unsafe test database name: ${name}`);
-}
-
-// ICU reports some zones under legacy IDs (e.g. Asia/Katmandu, Europe/Kiev); the Postgres image's
-// tz database does not know those links, so map them to the current names.
-const ZONE_ALIASES: Record<string, string> = {
-  'Europe/Kiev': 'Europe/Kyiv',
-  'Asia/Katmandu': 'Asia/Kathmandu',
-  'Asia/Calcutta': 'Asia/Kolkata',
-  'Asia/Saigon': 'Asia/Ho_Chi_Minh',
-  'Asia/Rangoon': 'Asia/Yangon',
-};
-
-export function processTimeZone(): string {
-  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  return ZONE_ALIASES[zone] ?? zone;
 }
 
 async function withAdminClient<T>(fn: (client: Client) => Promise<T>): Promise<T> {

@@ -10,7 +10,8 @@
     "typecheck": "npm run build:core && tsc --noEmit -p packages/billing-core/tsconfig.json && tsc --noEmit -p apps/api/tsconfig.json",
     "test": "npm run build:core && npm test -w @meterflow/billing-core && npm test -w @meterflow/api",
     "test:unit": "npm run build:core && npm test -w @meterflow/billing-core && npm run test:unit -w @meterflow/api",
-    "test:integration": "npm run build:core && npm run test:integration -w @meterflow/api"
+    "test:integration": "npm run build:core && npm run test:integration -w @meterflow/api",
+    "test:tz": "bash scripts/test-tz.sh"
   },
   "devDependencies": {
     "@types/jest": "^29.5.12",

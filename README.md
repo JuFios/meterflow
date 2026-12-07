@@ -46,6 +46,14 @@ Webhook deliveries carry `x-meterflow-signature`: hex HMAC-SHA256 of the raw bod
 
     npm run lint && npm run typecheck && npm test
 
+This needs Postgres (`docker compose up -d postgres`).
+
+- `npm run test:unit` runs without a database.
+- `npm run test:integration` runs only the database-backed tests.
+- `npm run test:tz` runs the whole suite under UTC, America/Los_Angeles, Asia/Kathmandu and Pacific/Kiritimati; CI runs the same command.
+
+Integration tests run against throw-away databases (one per test or per test file), cloned from a migrated template, and the Postgres session time zone follows the process `TZ`.
+
 ## Your task
 
 See `ЗАВДАННЯ.md`.
