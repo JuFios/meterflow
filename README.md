@@ -17,13 +17,16 @@ A one-shot `migrate` service applies the database migrations before the API star
 
 or locally:
 
+    cp .env.example .env              # local defaults: Postgres from `docker compose up -d postgres`
     npm ci && npm run build:core
     npm run build -w @meterflow/api
-    DATABASE_URL=postgres://… npm run migrate -w @meterflow/api
-    DATABASE_URL=postgres://… SEED_DEMO=true npm start -w @meterflow/api
+    npm run migrate -w @meterflow/api
+    npm start -w @meterflow/api
     npm run dev -w @meterflow/web
 
 Demo API keys with `SEED_DEMO=true`: `mk_acme_demo` and `mk_globex_demo` (header `x-api-key`).
+
+Configuration: copy `.env.example` to `.env`; `npm start`, `npm run migrate` and the tests read it, and variables already set in the environment take precedence. Web: `apps/web/.env.example`.
 
 ### Database migrations
 

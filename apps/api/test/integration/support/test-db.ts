@@ -1,9 +1,16 @@
 import { randomBytes } from 'crypto';
+import { existsSync } from 'fs';
+import { resolve } from 'path';
 import { Client, Pool } from 'pg';
 import { Db } from '../../../src/db';
 import { processTimeZone } from '../../support/time-zone';
 
 export { processTimeZone };
+
+// Same configuration source as `npm start`: the repository's .env, if present. Variables that are
+// already set in the environment (e.g. by CI) take precedence.
+const ENV_FILE = resolve(__dirname, '../../../../../.env');
+if (existsSync(ENV_FILE)) process.loadEnvFile(ENV_FILE);
 
 export const ADMIN_URL: string =
   process.env.TEST_DATABASE_URL ?? 'postgres://meterflow:meterflow@localhost:5432/meterflow';
