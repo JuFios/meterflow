@@ -10,6 +10,7 @@ export function periodFor(date: Date): Period {
   return { start, end };
 }
 
+/** Periods are half-open: `start` belongs to the period, `end` already to the next one. */
 export function inPeriod(ts: Date, period: Period): boolean {
-  return ts >= period.start && ts <= period.end;
+  return ts >= period.start && ts < period.end;
 }

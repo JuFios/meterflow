@@ -42,7 +42,7 @@ export class EventsService {
   async usage(tenantId: string, customerId: string, from: Date, to: Date): Promise<Record<string, DecimalString>> {
     const { rows } = await this.db.pool.query<{ meter: string; quantity: number }>(
       `SELECT meter, quantity FROM usage_events
-        WHERE tenant_id = $1 AND customer_id = $2 AND occurred_at >= $3 AND occurred_at <= $4`,
+        WHERE tenant_id = $1 AND customer_id = $2 AND occurred_at >= $3 AND occurred_at < $4`,
       [tenantId, customerId, from, to],
     );
     const totals: Record<string, number> = {};

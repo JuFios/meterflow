@@ -71,12 +71,33 @@ continues with `idempotency_key`. The cost grows with the total number of events
 with the customer's own usage, and the billing run repeats it for every customer. The idempotency lookup
 is already an index-only scan; its problem is correctness (the index is not unique), not speed.
 
+## Found issues
+
+Defects found in the starter code. Each one has a test that failed on the starter code and passes after the fix; the history shows the failing test as its own commit, followed by the fix.
+
+### 1. The end of a billing period was billed in two periods
+
+- **What:** `inPeriod` in `packages/billing-core/src/period.ts` checked `ts <= period.end`, and the usage query in `apps/api/src/events.service.ts` used `occurred_at <= $to`. The end of a period is the first instant of the next one, so an event at exactly `2026-12-01T00:00:00Z` belonged to both November and December.
+- **Why it is dangerous:** the event is charged twice, once on each month's invoice. Batch producers often stamp events at round times such as midnight, so this is not a rare edge case.
+- **Reproduce:** `packages/billing-core/test/period.spec.ts` – "excludes the next period start from the current period"; `apps/api/test/integration/billing-periods.spec.ts` – "counts an event at the next period's first instant only in the next period". Run `npm test`.
+- **Fix:** periods are half-open, `[start, end)`: `inPeriod` uses `ts < end`, and the usage query uses `occurred_at < $to`.
+- **Alternatives considered:** closed periods ending at `23:59:59.999` (an event at `23:59:59.9995` falls between two periods, and the bound depends on timestamp precision), or keeping `<=` and subtracting one millisecond from the end (the same problem).
+
+### 2. A test passed whatever the code did
+
+- **What:** the starter test "excludes the next period start from the current period" wrapped its assertion in `try/catch` and ignored the failure. It passed although the code did the opposite of its name (issue 1).
+- **Why it is dangerous:** a green test that cannot fail gives false confidence and hid a double-billing bug.
+- **Reproduce:** remove the `try/catch` (commit `test(billing-core): let the period-boundary test fail when the end is included`) and run `npm test` against the starter code: the test fails.
+- **Fix:** the `try/catch` is removed; the test now fails if the end of a period is included, and passes after the fix of issue 1.
+- **Alternatives considered:** deleting the test (loses the only check of the boundary).
+
 ## Changed tests
 
 Existing tests changed in this repository, and why:
 
 - `packages/billing-core/test/rating.spec.ts` – prices and quantities are now written as decimal strings and amounts as `bigint` cents, because the billing-core interface changed to those types. Test names and asserted values are unchanged.
 - `apps/api/test/integration/baseline.spec.ts` – usage totals are now decimal strings (`'5'` instead of `5`), for the same interface change.
+- `packages/billing-core/test/period.spec.ts` – the `try/catch` around the assertion of "excludes the next period start from the current period" is removed; it made the test pass regardless of the result (found issue 2).
 
 ## Checks
 
