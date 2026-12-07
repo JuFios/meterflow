@@ -85,6 +85,14 @@ is already an index-only scan; its problem is correctness (the index is not uniq
 | `2026-11-30T20:00:00-05:00` | 2026-12 | = `2026-12-01T01:00Z` |
 | `2028-02-29T12:00:00Z` | 2028-02 (29 days) | leap year |
 
+Proration splits a monthly amount by whole UTC days of that specific month: `amount × days / days in the month`, rounded once, half away from zero, so a credit is the exact mirror of the matching charge. A segment `[from, to)` starts and ends at midnight UTC and stays inside one month.
+
+| Plan change at | Old plan, base 3000 | New plan, base 3000 | Why |
+|---|---|---|---|
+| `2026-02-15T00:00Z` | credit −1500 (14/28) | charge 1500 (14/28) | February 2026 has 28 days |
+| `2028-02-15T00:00Z` | credit −1552 (15/29 = −1551.72) | charge 1552 | leap February has 29 days |
+| `2026-01-31T00:00Z` | credit −97 (1/31 = −96.77) | charge 97 | one day of a 31-day month |
+
 ## Found issues
 
 Defects found in the starter code. Each one has a test that failed on the starter code and passes after the fix; the history shows the failing test as its own commit, followed by the fix.
@@ -120,6 +128,14 @@ Defects found in the starter code. Each one has a test that failed on the starte
 - **Reproduce:** `packages/billing-core/test/rating.spec.ts` – "refuses a volume plan without an open-ended last tier" and "refuses a graduated plan without an open-ended last tier". Run `npm test`.
 - **Fix:** `validateMeterRule` (`packages/billing-core/src/plan.ts`) rejects a rule that cannot be rated correctly: graduated and volume tiers need strictly increasing positive bounds and an open-ended last tier, prices must be non-negative decimals, a package size must be positive, and the model must be known. `rateMeter` validates the rule before rating; the error names the offending field.
 - **Alternatives considered:** charging usage above the last bound at the last tier's price (guesses a price the tenant never defined); validating only when a plan is saved (plans are not created through the API yet, and rating must not trust stored data either, so the rule is checked every time it is rated).
+
+### 5. Proration assumed a 30-day month
+
+- **What:** `prorate` in `packages/billing-core/src/proration.ts` divided by a fixed 30 days and rounded partial days up (`Math.ceil`), then rounded the amount with floating-point arithmetic.
+- **Why it is dangerous:** every month that is not 30 days long is billed wrongly. Half of February 2026 (14 of 28 days) of 3000 came out as 1400 instead of 1500, a whole January of 3100 as 3203 – more than the full monthly fee – and a whole leap February of 2900 as 2803. A credit of half a cent became 0 while the matching charge became 1, so credits and charges did not mirror each other.
+- **Reproduce:** `packages/billing-core/test/proration.spec.ts` – "prorates by the exact days of the month", "credits unused days as the exact mirror of the charge", "rounds half a cent away from zero for charges and credits alike". Run `npm test`.
+- **Fix:** the share is `amount × days / days in that UTC month`, computed on integers and rounded once, half away from zero. Segments must start and end at midnight UTC inside one month; anything else is rejected instead of producing a silently wrong amount.
+- **Alternatives considered:** prorating by seconds (exact, but gives fractions of a day that customers and the task's "days of the specific month" do not expect); an average month of 30.44 days (still wrong for every real month).
 
 ## Changed tests
 

@@ -20,4 +20,31 @@ describe('proration', () => {
     expect(prorate(1n, utc('2026-04-01'), utc('2026-04-16'))).toBe(1n);
     expect(prorate(-1n, utc('2026-04-01'), utc('2026-04-16'))).toBe(-1n);
   });
+
+  it.each([
+    ['from is not at midnight', new Date('2026-02-15T12:00:00Z'), utc('2026-03-01')],
+    ['to is not at midnight', utc('2026-02-15'), new Date('2026-02-20T00:00:01Z')],
+    ['from equals to', utc('2026-02-15'), utc('2026-02-15')],
+    ['from is after to', utc('2026-02-20'), utc('2026-02-15')],
+    ['to is after the end of the month of from', utc('2026-02-15'), utc('2026-03-02')],
+    ['from is an invalid date', new Date('nope'), utc('2026-03-01')],
+    ['to is an invalid date', utc('2026-02-15'), new Date('nope')],
+  ])('rejects an invalid segment: %s', (_name, from, to) => {
+    expect(() => prorate(3000n, from, to)).toThrow(RangeError);
+  });
+
+  it.each([
+    ['2026-02-15', 1500n],
+    ['2028-02-15', 1552n],
+    ['2026-01-31', 97n],
+  ])('splits a base fee of 3000 at a plan change on %s into a mirrored credit and charge', (day, share) => {
+    const change = utc(day);
+    const monthEnd = new Date(Date.UTC(change.getUTCFullYear(), change.getUTCMonth() + 1, 1));
+    expect(prorate(-3000n, change, monthEnd)).toBe(-share);
+    expect(prorate(3000n, change, monthEnd)).toBe(share);
+  });
+
+  it('accepts a segment ending exactly at the end of the month', () => {
+    expect(prorate(3100n, utc('2026-12-31'), utc('2027-01-01'))).toBe(100n);
+  });
 });
