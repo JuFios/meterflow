@@ -8,7 +8,10 @@ services:
     image: meterflow-api:local
     build: { context: ., dockerfile: apps/api/Dockerfile }
     command: ["node", "apps/api/dist/migrate"]
-    environment: { DATABASE_URL: "postgres://meterflow:meterflow@postgres:5432/meterflow" }
+    environment:
+      MIGRATION_DATABASE_URL: "postgres://meterflow:meterflow@postgres:5432/meterflow"
+      DATABASE_URL: "postgres://meterflow:meterflow@postgres:5432/meterflow"
+      WORKER_DATABASE_URL: "postgres://meterflow_worker:meterflow_worker@postgres:5432/meterflow"
     depends_on: { postgres: { condition: service_healthy } }
     restart: "no"
   api:
