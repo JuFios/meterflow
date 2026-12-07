@@ -43,7 +43,7 @@ Schema changes are numbered SQL files in `apps/api/migrations`, applied in order
 | GET | `/v1/invoices`, `/v1/invoices/:id` | invoices; amounts are integer cents and line quantities decimal strings |
 | POST/GET | `/v1/webhooks` | webhook endpoints |
 
-Webhook deliveries carry `x-meterflow-signature`: hex HMAC-SHA256 of the raw body.
+Webhook deliveries carry `x-meterflow-signature`: hex HMAC-SHA256 of the raw body. `billing-core` also provides the timestamped scheme the dispatcher is moving to: `signWebhook` produces `t=<unix seconds>,v1=<HMAC of "t.body">` with one `v1` per active secret (for rotation), and `verifyWebhook` accepts it only within 5 minutes of the receiver's clock (replay protection), comparing in constant time.
 
 ## Performance baseline (starter schema)
 
