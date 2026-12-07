@@ -30,7 +30,22 @@ describe('rating', () => {
   });
 
   it('rounds per-unit charges to whole cents', () => {
-    expect(rateMeter(plan.meters.storage_gb, '3')).toBe(150n);
+    // 1.005 units at $1 = 100.5 cents exactly: half a cent rounds up.
+    expect(rateMeter({ model: 'per_unit', unitPrice: '1' }, '1.005')).toBe(101n);
+    // 0.3 GB at $0.023 = 0.69 cents.
+    expect(rateMeter({ model: 'per_unit', unitPrice: '0.023' }, '0.3')).toBe(1n);
+  });
+
+  it('rounds a graduated line once, not per tier', () => {
+    const rule: MeterRule = {
+      model: 'graduated',
+      tiers: [
+        { upTo: '1', unitPrice: '0.005' },
+        { upTo: null, unitPrice: '0.005' },
+      ],
+    };
+    // 2 units at half a cent = 1 cent; rounding each tier's half cent up would charge 2.
+    expect(rateMeter(rule, '2')).toBe(1n);
   });
 
   it('rates package pricing by whole packages', () => {
