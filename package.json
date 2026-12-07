@@ -11,7 +11,9 @@
     "test": "npm run build:core && npm test -w @meterflow/billing-core && npm test -w @meterflow/api",
     "test:unit": "npm run build:core && npm test -w @meterflow/billing-core && npm run test:unit -w @meterflow/api",
     "test:integration": "npm run build:core && npm run test:integration -w @meterflow/api",
-    "test:tz": "bash scripts/test-tz.sh"
+    "test:tz": "bash scripts/test-tz.sh",
+    "bench:seed": "docker compose exec -T postgres psql -U meterflow -d meterflow -v ON_ERROR_STOP=1 -f - < bench/seed-starter.sql",
+    "bench:explain": "docker compose exec -T postgres psql -U meterflow -d meterflow -v ON_ERROR_STOP=1 -f - < bench/explain-starter.sql"
   },
   "devDependencies": {
     "@types/jest": "^29.5.12",

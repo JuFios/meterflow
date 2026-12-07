@@ -45,6 +45,32 @@ Schema changes are numbered SQL files in `apps/api/migrations`, applied in order
 
 Webhook deliveries carry `x-meterflow-signature`: hex HMAC-SHA256 of the raw body.
 
+## Performance baseline (starter schema)
+
+Captured before any schema change, so later changes can be compared against it. Raw output:
+[`bench/results/explain-before.txt`](bench/results/explain-before.txt).
+
+    docker compose up -d --build   # migrations + demo seed
+    npm run bench:seed             # 5M events, deterministic; refuses to run twice
+    npm run bench:explain          # EXPLAIN (ANALYZE, BUFFERS) of the hot queries
+
+Data: 5,000,000 events for 2 tenants × 501 customers spread uniformly over June–November 2026
+(about 830 events per customer-month). `usage_events` is 571 MB, its indexes 514 MB. PostgreSQL 16
+with the default configuration (`shared_buffers` 128 MB) in Docker Desktop on macOS, 8 CPUs.
+Times are from one machine and are meant for before/after comparison, not as absolute numbers.
+
+| Query (starter code) | Plan | Rows returned | Buffers (shared hit + read) | Execution time |
+|---|---|---|---|---|
+| Usage of one customer for a month (`EventsService.usage`, also used per customer by the billing run) | Parallel Seq Scan, 2 workers; 4,999,188 rows removed by the filter | 811 | 8,720 + 64,390 (the whole table) | 144.7 ms |
+| Idempotency check, existing key (`EventsService.ingest`) | Index Only Scan on `usage_events_idem_idx` | 1 | 5 + 0 | 0.011 ms |
+| Idempotency check, missing key | Index Only Scan on `usage_events_idem_idx` | 0 | 4 + 0 | 0.006 ms |
+
+The usage query reads every page of `usage_events` to return 811 rows: no index matches its
+`(tenant_id, customer_id, occurred_at)` filter, and the only secondary index starts with `tenant_id` and
+continues with `idempotency_key`. The cost grows with the total number of events of all tenants, not
+with the customer's own usage, and the billing run repeats it for every customer. The idempotency lookup
+is already an index-only scan; its problem is correctness (the index is not unique), not speed.
+
 ## Checks
 
     npm run lint && npm run typecheck && npm test

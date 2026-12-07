@@ -1,0 +1,88 @@
+Baseline EXPLAIN (ANALYZE, BUFFERS) on the starter schema, before any schema change.
+
+Date:        2026-12-07
+Schema:      apps/api/migrations/0001_baseline.sql (the starter schema, unchanged)
+Environment: Docker Desktop on macOS (Apple silicon), 8 CPUs, 7.7 GiB for Docker;
+             PostgreSQL 16.16 in the postgres:16 image, default configuration
+Data:        npm run bench:seed (bench/seed-starter.sql): 5,000,000 events, 2 tenants x 501 customers,
+             occurred_at uniform over [2026-06-01Z, 2026-12-01Z), deterministic; VACUUM ANALYZE included
+Seed time:   34.2 s wall clock end to end, on a freshly created database
+Capture:     npm run -s bench:explain; each query is run once before its EXPLAIN (warm-up)
+Repeat runs: Q1 Execution Time 144.7 / 144.3 / 143.5 ms over three consecutive captures
+
+Pager usage is off.
+== Environment
+                                                          version                                                           
+----------------------------------------------------------------------------------------------------------------------------
+ PostgreSQL 16.16 (Debian 16.16-1.pgdg13+1) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit
+(1 row)
+
+ shared_buffers 
+----------------
+ 128MB
+(1 row)
+
+ work_mem 
+----------
+ 4MB
+(1 row)
+
+ effective_cache_size 
+----------------------
+ 4GB
+(1 row)
+
+ usage_events 
+--------------
+      5000000
+(1 row)
+
+         object          |  size   
+-------------------------+---------
+ table                   | 571 MB
+ usage_events_pkey       | 107 MB
+ usage_events_idem_idx   | 407 MB
+ total (table + indexes) | 1085 MB
+(4 rows)
+
+== Q1 usage for one customer-month (events.service.ts usage)
+                                                                                                                                          QUERY PLAN                                                                                                                                           
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Gather  (cost=1000.00..115818.18 rows=412 width=18) (actual time=5.694..144.506 rows=811 loops=1)
+   Workers Planned: 2
+   Workers Launched: 2
+   Buffers: shared hit=8720 read=64390
+   ->  Parallel Seq Scan on usage_events  (cost=0.00..114776.98 rows=172 width=18) (actual time=4.493..134.899 rows=270 loops=3)
+         Filter: ((occurred_at >= '2026-11-01 00:00:00+00'::timestamp with time zone) AND (occurred_at <= '2026-12-01 00:00:00+00'::timestamp with time zone) AND (tenant_id = '00000000-0000-4000-8000-00000000a000'::uuid) AND (customer_id = '00000000-0000-4000-8000-00000000a001'::uuid))
+         Rows Removed by Filter: 1666396
+         Buffers: shared hit=8720 read=64390
+ Planning Time: 0.057 ms
+ JIT:
+   Functions: 12
+   Options: Inlining false, Optimization false, Expressions true, Deforming true
+   Timing: Generation 0.530 ms, Inlining 0.000 ms, Optimization 0.435 ms, Emission 6.786 ms, Total 7.751 ms
+ Execution Time: 144.749 ms
+(14 rows)
+
+== Q2 idempotency lookup, existing key (events.service.ts ingest)
+                                                               QUERY PLAN                                                                
+-----------------------------------------------------------------------------------------------------------------------------------------
+ Index Only Scan using usage_events_idem_idx on usage_events  (cost=0.56..4.58 rows=1 width=4) (actual time=0.007..0.007 rows=1 loops=1)
+   Index Cond: ((tenant_id = '00000000-0000-4000-8000-00000000a000'::uuid) AND (idempotency_key = 'bench-1'::text))
+   Heap Fetches: 0
+   Buffers: shared hit=5
+ Planning Time: 0.018 ms
+ Execution Time: 0.011 ms
+(6 rows)
+
+== Q3 idempotency lookup, missing key (events.service.ts ingest)
+                                                               QUERY PLAN                                                                
+-----------------------------------------------------------------------------------------------------------------------------------------
+ Index Only Scan using usage_events_idem_idx on usage_events  (cost=0.56..4.58 rows=1 width=4) (actual time=0.004..0.004 rows=0 loops=1)
+   Index Cond: ((tenant_id = '00000000-0000-4000-8000-00000000a000'::uuid) AND (idempotency_key = 'bench-missing'::text))
+   Heap Fetches: 0
+   Buffers: shared hit=4
+ Planning Time: 0.013 ms
+ Execution Time: 0.006 ms
+(6 rows)
+
