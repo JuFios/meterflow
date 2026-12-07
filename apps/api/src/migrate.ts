@@ -1,11 +1,15 @@
 import { Pool } from 'pg';
 import { migrate } from './migrations/runner';
+import { loadWebhookSecretKey } from './config';
+import { encryptLegacyWebhookSecrets } from './migrations/legacy-webhook-secrets';
+import { assertServiceRolesRestricted, configureRoleLogins } from './migrations/roles';
+import { seedDemo } from './seed';
 
 async function main(): Promise<void> {
-  const url = process.env.DATABASE_URL;
+  const url = process.env.MIGRATION_DATABASE_URL;
   if (!url) {
     // eslint-disable-next-line no-console
-    console.error('DATABASE_URL is not set');
+    console.error('MIGRATION_DATABASE_URL is not set');
     process.exitCode = 1;
     return;
   }
@@ -16,6 +20,19 @@ async function main(): Promise<void> {
     if (applied.length === 0) {
       // eslint-disable-next-line no-console
       console.log('migrations up to date');
+    }
+    await assertServiceRolesRestricted(pool);
+    await configureRoleLogins(pool, { app: process.env.DATABASE_URL, worker: process.env.WORKER_DATABASE_URL });
+    const key = process.env.WEBHOOK_SECRET_KEY ? loadWebhookSecretKey() : null;
+    const moved = await encryptLegacyWebhookSecrets(pool, key);
+    if (moved) {
+      // eslint-disable-next-line no-console
+      console.log(`encrypted ${moved} stored webhook secrets`);
+    }
+    if (process.env.SEED_DEMO === 'true') {
+      await seedDemo(pool);
+      // eslint-disable-next-line no-console
+      console.log('demo data seeded');
     }
   } catch (err) {
     // eslint-disable-next-line no-console

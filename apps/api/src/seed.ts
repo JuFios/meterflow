@@ -1,6 +1,6 @@
-import { createHash } from 'crypto';
 import type { Pool } from 'pg';
 import type { Plan } from '@meterflow/billing-core';
+import { parseApiKey } from './api-key';
 
 export const DEMO = {
   acme: '00000000-0000-4000-8000-00000000a000',
@@ -9,7 +9,10 @@ export const DEMO = {
   globexCustomer: '00000000-0000-4000-8000-00000000b001',
 };
 
-export const hashKey = (key: string) => createHash('sha256').update(key).digest('hex');
+export const DEMO_KEYS = {
+  acme: `mf_acacacacacac0001_${'0123456789abcdef'.repeat(4)}`,
+  globex: `mf_6b6b6b6b6b6b0002_${'fedcba9876543210'.repeat(4)}`,
+};
 
 const STARTER: Plan = {
   id: 'starter',
@@ -33,12 +36,16 @@ export async function seedDemo(pool: Pool): Promise<void> {
     DEMO.acme,
     DEMO.globex,
   ]);
-  await pool.query(`INSERT INTO api_keys (key_hash, tenant_id) VALUES ($1, $2), ($3, $4) ON CONFLICT DO NOTHING`, [
-    hashKey('mk_acme_demo'),
-    DEMO.acme,
-    hashKey('mk_globex_demo'),
-    DEMO.globex,
-  ]);
+  for (const [tenantId, key] of [
+    [DEMO.acme, DEMO_KEYS.acme],
+    [DEMO.globex, DEMO_KEYS.globex],
+  ]) {
+    const parsed = parseApiKey(key)!;
+    await pool.query(
+      `INSERT INTO api_keys (id, tenant_id, secret_hash, name) VALUES ($1, $2, $3, 'demo key') ON CONFLICT DO NOTHING`,
+      [parsed.id, tenantId, parsed.secretHash],
+    );
+  }
   for (const t of [DEMO.acme, DEMO.globex]) {
     await pool.query(`INSERT INTO plans (id, tenant_id, definition) VALUES ('starter', $1, $2) ON CONFLICT DO NOTHING`, [
       t,

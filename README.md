@@ -13,7 +13,7 @@ rates them against plans, generates monthly invoices and notifies tenants throug
 
     docker compose up --build        # web :3000, api :3001, postgres :5432
 
-A one-shot `migrate` service applies the database migrations before the API starts.
+A one-shot `migrate` service applies the database migrations, gives the service roles their logins and inserts the demo data before the API starts. The API connects as `meterflow_app` and the webhook dispatcher as `meterflow_worker`; neither can bypass row-level security, so every statement on tenant data runs in a transaction scoped to one tenant.
 
 or locally:
 
@@ -24,13 +24,16 @@ or locally:
     npm start -w @meterflow/api
     npm run dev -w @meterflow/web
 
-Demo API keys with `SEED_DEMO=true`: `mk_acme_demo` and `mk_globex_demo` (header `x-api-key`).
+Demo API keys with `SEED_DEMO=true` (header `x-api-key`), for local development only:
+
+- Acme: `mf_acacacacacac0001_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef`
+- Globex: `mf_6b6b6b6b6b6b0002_fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210`
 
 Configuration: copy `.env.example` to `.env`; `npm start`, `npm run migrate` and the tests read it, and variables already set in the environment take precedence. Web: `apps/web/.env.example`.
 
 ### Database migrations
 
-Schema changes are numbered SQL files in `apps/api/migrations`, applied in order by a small runner that records the version and checksum of each file in `schema_migrations`. The runner refuses edited, missing or out-of-order files and serialises concurrent runs with an advisory lock. Migrations are forward-only and each file runs in one transaction, so a file must not contain its own `BEGIN`/`COMMIT` or statements that cannot run inside a transaction (such as `CREATE INDEX CONCURRENTLY`). `0001_baseline.sql` is the starter schema. `0002_exact_quantities.sql` rewrites `usage_events` to change the quantity type; Postgres holds an exclusive lock on the table meanwhile, so event ingestion waits – about 21 s for the 5-million-event bench data on a laptop. On a live system this would be done in steps (new column, backfill in batches, switch). A database created by the old start-up `CREATE TABLE IF NOT EXISTS` code is not adopted; recreate it (`docker compose down -v`, then up again).
+Schema changes are numbered SQL files in `apps/api/migrations`, applied in order by a small runner that records the version and checksum of each file in `schema_migrations`. The runner refuses edited, missing or out-of-order files and serialises concurrent runs with an advisory lock. Migrations are forward-only and each file runs in one transaction, so a file must not contain its own `BEGIN`/`COMMIT` or statements that cannot run inside a transaction (such as `CREATE INDEX CONCURRENTLY`). `0001_baseline.sql` is the starter schema. `0002_exact_quantities.sql` rewrites `usage_events` to change the quantity type; Postgres holds an exclusive lock on the table meanwhile, so event ingestion waits – about 21 s for the 5-million-event bench data on a laptop. On a live system this would be done in steps (new column, backfill in batches, switch). `0003_tenant_foreign_keys.sql` makes every reference stay within one tenant (found issue 10); it refuses to run if existing rows already cross tenants. `0004_api_keys.sql` moves API keys to a public id plus a hashed secret; keys issued by the starter keep working as legacy keys (see API keys below). `0005_roles_and_row_level_security.sql` creates the service roles `meterflow_app` (API), `meterflow_worker` (webhook dispatcher) and `meterflow_auth` (owns the API key lookup), none of them a superuser or allowed to bypass row-level security, and makes every tenant table enforce row-level security on the transaction's `app.tenant_id` setting. `0006_webhook_secrets.sql` moves webhook signing secrets into `webhook_secrets`, encrypted; starter plaintext secrets wait in `webhook_endpoints.legacy_secret` until `npm run migrate` encrypts them (SQL cannot see the key), and `migrate` refuses to continue if such secrets exist and `WEBHOOK_SECRET_KEY` is not set. `npm run migrate` connects with `MIGRATION_DATABASE_URL`, the owner of the schema, which must be a superuser (the docker and CI user `meterflow` is): it creates roles and reads and rewrites every tenant's rows. A non-superuser owner would also need `BYPASSRLS`, `CREATEROLE` and admin rights on the service roles; that setup is not tested. `migrate` refuses to run, and the API and the dispatcher refuse to start, if a service role is a superuser, has `BYPASSRLS` or is a member of a role that does (it could switch to it with `SET ROLE`), because row-level security would silently not apply to it. Roles belong to the whole Postgres cluster, not to one database, so each environment needs its own cluster (the tests share one and set the role passwords from `DATABASE_URL` and `WORKER_DATABASE_URL`). After migrating it gives the roles named in `DATABASE_URL` and `WORKER_DATABASE_URL` their login passwords; it sends Postgres only a SCRAM-SHA-256 verifier, never the password itself, and skips a URL that uses the owner. A database created by the old start-up `CREATE TABLE IF NOT EXISTS` code is not adopted; recreate it (`docker compose down -v`, then up again). `0003`, `0004` and `0006` change tables the previous code writes, so stop the old API before running them; `0003` checks the new foreign keys while holding locks that block event ingestion.
 
 ## API
 
@@ -38,12 +41,29 @@ Schema changes are numbered SQL files in `apps/api/migrations`, applied in order
 |---|---|---|
 | POST | `/v1/events` | `{ events: [{ idempotencyKey, customerId, meter, quantity, occurredAt }] }`; `quantity` is a JSON number with at most 14 integer, 6 fractional and 15 significant digits |
 | GET | `/v1/customers`, POST `/v1/customers` | customers |
+| GET | `/v1/customers/:id` | one customer (`id`, `name`) |
 | GET | `/v1/customers/:id/usage?from&to` | usage totals per meter, as decimal strings (`{ "api_calls": "1500" }`) |
 | POST | `/v1/invoices/run` | `{ month: "2026-11" }` – bill every subscribed customer; each invoice emits an `invoice.finalized` webhook whose `totalCents` is integer cents as a decimal string (`"4901"`) |
 | GET | `/v1/invoices`, `/v1/invoices/:id` | invoices; amounts are integer cents and line quantities decimal strings |
-| POST/GET | `/v1/webhooks` | webhook endpoints |
+| POST | `/v1/webhooks` | `{ url }` – add an endpoint; the response carries its signing secret, generated by the server and shown only this once |
+| GET | `/v1/webhooks` | the tenant's endpoints (`id`, `url`), never their secrets |
+| POST | `/v1/api-keys` | `{ name? }` – issue a new API key; the response is the only time the full key is shown |
+| GET | `/v1/api-keys` | the tenant's keys (id, prefix, name, created, last used, revoked), never their secrets |
+| POST | `/v1/api-keys/:id/revoke` | revoke a key at once; revoking the tenant's last active key is refused with 409 |
+
+A resource of another tenant is answered exactly like one that does not exist: `404` with the same body, also for malformed ids.
 
 Webhook deliveries carry `x-meterflow-signature`: hex HMAC-SHA256 of the raw body. `billing-core` also provides the timestamped scheme the dispatcher is moving to: `signWebhook` produces `t=<unix seconds>,v1=<HMAC of "t.body">` with one `v1` per active secret (for rotation), and `verifyWebhook` accepts it only within 5 minutes of the receiver's clock (replay protection), comparing in constant time.
+
+### Webhook secrets
+
+The server generates each endpoint's signing secret (`whsec_` + 32 random bytes, base64url) and returns it once, in the response that creates the endpoint; a client-chosen secret is refused. Secrets are stored encrypted with AES-256-GCM under `WEBHOOK_SECRET_KEY` (base64 of 32 bytes, `openssl rand -base64 32`), with a fresh nonce per secret and the tenant and endpoint id as associated data, so a ciphertext copied to another row does not decrypt. The API refuses to start without a valid key. Only the webhook dispatcher reads secrets, inside a transaction scoped to the message's tenant; the API role can write them but not read them. An endpoint whose secret does not decrypt is skipped with a log line naming only its id. Secrets created by the starter were exposed by found issue 12: `npm run migrate` encrypts them, but they should be replaced. Rotation (two valid secrets for a while) arrives with the reworked delivery.
+
+### API keys
+
+A key looks like `mf_<id>_<secret>`: the id is 16 hex characters and public (it names the key in lists and in revoke requests), the secret is 64 hex characters (256 random bits). The database stores the id and the SHA-256 of the secret, never the secret itself, and the server compares hashes in constant time. A revoked key stops working on its next request. To rotate a key, issue a new one, switch clients to it, then revoke the old one. `last_used_at` is updated at most once a minute per key, so authentication does not write on every request.
+
+Keys issued by the starter (any key not starting with `mf_`) keep working after `0004`: they are listed as `legacy` keys and can be revoked. Such keys are accepted up to 256 characters; a starter key that is longer, or that itself starts with `mf_`, is no longer accepted and must be replaced by a new key. Their length and randomness are unknown, so a hash of them is only as strong as the key itself, and a legacy key's listed id is derived from that hash – rotate them to `mf_` keys. A database first seeded by the starter still accepts its published demo keys `mk_acme_demo` and `mk_globex_demo` as legacy keys; revoke them there.
 
 ## Performance baseline (starter schema)
 
@@ -88,6 +108,20 @@ is already an index-only scan; its problem is correctness (the index is not uniq
 - **Chosen:** UTC calendar months, half-open `[start, end)`, computed with UTC functions only and tested under four process time zones. Server time zones must not matter; UTC is the only zone every instance, the database and every tenant agree on.
 - **Not done – time zone per tenant** (optional in the task). It would store an IANA zone per tenant, fixed after the first invoice, and compute each tenant's months in that zone (DST months have 743 or 745 hours; proration would still count calendar days). It changes what a period means for every query, aggregate and report, so it was left out in favour of making UTC periods correct everywhere first.
 - **Proration:** by whole days of the specific month, with plan changes at midnight UTC, so the usage split and the base-fee split use the same instant and there is no partial day. A plan change gives a credit for the unused days of the old plan and a charge for the remaining days of the new one, each rounded once, half away from zero. Rejected: a fixed 30-day month (wrong for 8 of 12 months), prorating by seconds (fractions of a day nobody expects on an invoice). Wiring plan changes and the usage split into the invoice run is part of the invoice lifecycle work.
+
+### Tenant isolation and secrets (task 3.3.5)
+
+- **Options considered:** tenant filters in application code only (the starter); a schema or database per tenant; one schema with row-level security as a second, independent line.
+- **Chosen:** both lines, each enough on its own. In code, every query filters by the caller's tenant and every lookup by id answers 404 for another tenant's resource. In the database, the API connects as `meterflow_app`, which is not a superuser and cannot bypass row-level security, and every tenant table forces a policy on the transaction's `app.tenant_id`. `Db.withTenant` opens a transaction, sets the tenant with `set_config('app.tenant_id', $1, true)` and runs the statements; apart from the API key lookup below, the API has no other way to reach the pool. Filters alone fail open the first time a query forgets one (found issues 9 and 10). A schema or database per tenant isolates well but multiplies migrations, connections and cross-tenant jobs, such as the webhook dispatcher, by the number of tenants.
+- **Transaction-local, not session setting:** a session `SET` would stay on the pooled connection and give the next request on it the previous tenant. The transaction-local setting ends with `COMMIT` or `ROLLBACK`, and a connection whose rollback fails is destroyed. Tested on a pool of one connection.
+- **Both lines proven alone:** the isolation matrix (`tenant-isolation.spec.ts`) runs every "another tenant's id" case twice: as `meterflow_app`, and as the owner, a superuser for whom row-level security does not apply, so only the code checks protect. The matrix includes the webhook dispatcher: a message is delivered only to its own tenant's endpoints. Separate tests run the starter's unscoped queries through `meterflow_app` and show the database refusing them. Webhook secrets have a third line: the ciphertext is bound to its tenant and endpoint, so a secret copied to another tenant's row cannot be decrypted.
+- **Row-level security and foreign keys catch different things:** a policy checks the `tenant_id` of the row being written, which is the caller's own. It cannot see that the customer the row points to belongs to another tenant. Composite foreign keys such as `(tenant_id, customer_id) → customers (tenant_id, id)` catch that (found issue 10), because reference checks ignore row-level security.
+- **Roles and the paths that cross tenants:** authentication happens before the tenant is known. The API role cannot select from the key hashes directly, so it calls `api_key_lookup(id)`, a `SECURITY DEFINER` function owned by `meterflow_auth`, which can read only the columns needed and returns the tenant and hash of an active key with that id only. The webhook dispatcher (`meterflow_worker`) reads and marks the outbox of every tenant, but it reads endpoints and secrets only inside a transaction scoped to the message's tenant. No service role has `BYPASSRLS`.
+- **Least privilege:** grants follow what the code does, down to columns. The API role cannot select key hashes (only through `api_key_lookup`, one key by id) or webhook secrets, cannot update or delete usage events, invoices or invoice lines, and has no access to `tenants` or `schema_migrations`. A test checks that every table the API and dispatcher roles can touch forces row-level security.
+- **API keys:** `mf_<id>_<secret>` with a public 16-hex-character id and a 256-bit random secret. Only SHA-256 of the secret is stored, compared in constant time. A slow password hash (bcrypt, argon2) protects low-entropy secrets from offline guessing. 256 random bits cannot be guessed either way, and a slow hash would cost tens of milliseconds on every request. Keys are shown once, listed without secrets, revoked at once (no cache), and rotated by issuing a new key and revoking the old one. Revoking a tenant's last active key is refused with 409, because there is no other way back in. The check locks the tenant's active keys, so two concurrent revokes cannot both pass. Starter keys keep working as legacy keys until revoked; their entropy is unknown, so the README asks to rotate them.
+- **Webhook secrets:** the plaintext is needed to sign deliveries, so a hash is not an option. Options: plaintext behind row-level security (one database dump or backup leaks every secret); encryption in the application (chosen); a key management service (better key custody, an external dependency this project does not have). Secrets are encrypted with AES-256-GCM, a fresh nonce for each, and the tenant and endpoint id as associated data. The key, `WEBHOOK_SECRET_KEY`, lives outside the database. Losing it makes every stored secret unreadable: endpoints are skipped and must be given new secrets.
+- **Logs:** an allow-list of fields per request (found issue 11). Role passwords reach Postgres only as SCRAM verifiers.
+- **Limits:** the owner that runs migrations must be a superuser (see Database migrations). Row-level security protects against a query that forgets its tenant filter, not against SQL injection or compromised API code: the application role sets `app.tenant_id` itself, so code that can run arbitrary SQL as that role can choose any tenant. `WEBHOOK_SECRET_KEY` cannot be rotated yet: that needs a key id per ciphertext and a re-encryption job. API keys do not expire. `/health` needs no key by design. Webhook secret rotation, with two valid secrets for a while, belongs to the webhook delivery work. Event ingestion and the invoice run still write statement by statement, one transaction each, as the starter did; making them atomic belongs to their own tasks.
 
 ## Rounding policy
 
@@ -205,6 +239,38 @@ Defects found in the starter code. Each one has a test that failed on the starte
 - **Fix:** the test now rates 1.005 units at $1 (exactly half a cent over 100) and 0.3 GB at $0.023 (0.69 cents), so it checks both the precision and the rounding rule.
 - **Alternatives considered:** keeping the old case next to the new ones (it checks nothing a whole-cent case does not already check).
 
+### 9. Any tenant could read any invoice
+
+- **What:** `InvoiceService.get` in `apps/api/src/invoice.service.ts` took the caller's tenant id and ignored it (`get(_tenantId, id)`), selecting the invoice by `id` alone. `GET /v1/invoices/:id` returned another tenant's invoice, lines included.
+- **Why it is dangerous:** invoice ids are sequential, so any tenant could read every other tenant's customers, usage and amounts by counting from 1.
+- **Reproduce:** `apps/api/test/integration/tenant-isolation.spec.ts` – "does not show one tenant's invoice to another" (Globex requests an Acme invoice). Run `npm test`; on the starter code it gets 200 instead of 404. The red test alone is commit `test(api): show that one tenant can read another tenant's invoice`.
+- **Fix:** the invoice is selected by tenant and id; its lines are read only after that. Another tenant's invoice answers 404, the same as a missing one, so the response does not reveal that the id exists.
+- **Alternatives considered:** answering 403 for another tenant's invoice (confirms the id exists); random invoice ids instead of sequential ones (makes guessing harder but leaves the missing check in place).
+
+### 10. Usage could be recorded for another tenant's customer
+
+- **What:** `POST /v1/events` checked only that `customerId` looked like a UUID. A tenant could record usage for a customer of another tenant, or for a customer that does not exist, and the event was stored under the caller's tenant. Nothing in the schema tied an event's customer to its tenant: `usage_events` had no foreign key at all.
+- **Why it is dangerous:** usage crosses the tenant boundary on the write path. Events pointing at another tenant's customer mix two tenants' data in one place, and events for customers that do not exist are accepted but can never be billed – the producer believes they were counted.
+- **Reproduce:** `apps/api/test/integration/tenant-isolation.spec.ts` – "refuses usage for a customer the caller does not have (another tenant's customer)" and "(a customer that does not exist)". Run `npm test`; on the starter code the request is accepted with 201. The red test alone is commit `test(api): show that usage can be recorded for another tenant's customer`.
+- **Fix:** in code, ingestion loads the caller's customers among the batch's ids in one query and rejects an unknown one with 400 `events[i]: unknown customer` – the same answer for another tenant's customer and for a missing one, so it does not reveal which ids exist. In the database, migration `0003_tenant_foreign_keys.sql` adds tenant-consistent foreign keys: `usage_events`, `subscriptions` and `invoices` reference `customers (tenant_id, id)`, subscriptions reference `plans (tenant_id, id)`, and `invoice_lines` gets its own `tenant_id` and references `invoices (tenant_id, id)`. A row can therefore only point at a parent of its own tenant, whatever the code does. The migration refuses to run if existing rows already cross tenants, instead of deleting them.
+- **Alternatives considered:** only the code check (a later code path could forget it); single-column foreign keys to `customers (id)` (catch missing customers but not another tenant's); relying on row-level security (it checks the row's own `tenant_id`, which here is the caller's – it cannot see that the referenced customer belongs to someone else).
+
+### 11. Request logs contained API keys
+
+- **What:** `apps/api/src/logging.interceptor.ts` logged every request as `{ method, url, headers, ms }`. The headers included `x-api-key`, and also `authorization` and `cookie` when a client sent them; the URL included the query string.
+- **Why it is dangerous:** anyone who can read the logs – a log pipeline, a support engineer, a leaked log file – gets working API keys of every tenant and can act as that tenant. Logs are kept longer and copied further than the database.
+- **Reproduce:** `apps/api/test/integration/request-log.spec.ts` – "never writes credentials to the request log" (captures everything written to stdout/stderr during an authenticated and a rejected request). Run `npm test`; on the starter code the output contains the demo key, the bearer token, the cookie and the query string. The red test alone is commit `test(api): show that request logs contain API keys and other headers`.
+- **Fix:** the interceptor is replaced by middleware that writes one JSON line per request with an allow-list of fields: `method`, `path` (without the query string), `status`, `durationMs`, `tenantId` (when the key was accepted) and `requestId`. Headers, query strings and bodies are never logged. Because it is middleware, it also logs requests the API key check rejects, which the interceptor never saw. The request id is taken from an incoming `x-request-id` header only if it matches `[A-Za-z0-9._-]{1,64}`, otherwise generated, and is returned in the `x-request-id` response header.
+- **Alternatives considered:** keeping the headers and masking known secret headers (a deny-list misses the next header that carries a secret); logging the full URL (clients sometimes put keys in the query string).
+
+### 12. The API returned every webhook secret
+
+- **What:** `GET /v1/webhooks` selected `id, url, secret` for each endpoint and returned the signing secrets of all the tenant's endpoints on every call; `POST /v1/webhooks` echoed the secret back. The dashboard page `apps/web/app/webhooks/page.tsx` rendered them permanently next to each URL.
+- **Why it is dangerous:** the secret is what lets a receiver trust a delivery. Anyone who sees the list – a browser extension, a shared screen, a proxy log, an API key with read access – can forge webhooks that the tenant's systems accept as genuine invoices.
+- **Reproduce:** `apps/api/test/integration/webhook-secrets.spec.ts` – "does not return endpoint secrets when listing endpoints". Run `npm test`; on the starter code the list contains `secret`. The red test alone is commit `test(api): show that webhook secrets are returned by the API`.
+- **Fix:** the API returns only `id` and `url` when it lists endpoints, and the dashboard no longer shows secrets. Since then the server generates each secret and returns it once, in the response that creates the endpoint, and stores it encrypted (see Webhook secrets).
+- **Alternatives considered:** masking the secret (`whsec_…abcd`) in the list (still a partial leak and no use to anyone); returning it only to some keys (there are no roles, and the secret is not needed after creation).
+
 ## Changed tests
 
 Existing tests changed in this repository, and why:
@@ -214,6 +280,11 @@ Existing tests changed in this repository, and why:
 - `packages/billing-core/test/rating.spec.ts` – the body of "rounds per-unit charges to whole cents" rates 1.005 units at $1 and 0.3 GB at $0.023 instead of 3 units at $0.50, which needed no rounding (found issue 8).
 - `apps/api/test/integration/baseline.spec.ts` – now applies only the baseline migration, so it keeps checking the starter schema after later migrations change it; its test "runs the starter code unchanged on the migrated schema" is removed because the starter code it ran has since been fixed.
 - `packages/billing-core/test/period.spec.ts` – the `try/catch` around the assertion of "excludes the next period start from the current period" is removed; it made the test pass regardless of the result (found issue 2).
+- `apps/api/test/events.spec.ts` – the mocked database now also answers the customer lookup that ingestion makes before writing (found issue 10); test names and assertions are unchanged.
+- `apps/api/test/events.spec.ts` – the mocked database is now passed as `withTenant(tenantId, fn)` instead of a raw pool, because services no longer reach the pool; test names and assertions are unchanged.
+- `apps/api/test/integration/harness.spec.ts` – "asDb exposes the pool through the Db type" is replaced by a test that the harness's application and worker connections run as their roles, because `asDb` is gone: the API's `Db` no longer exposes a pool.
+- `apps/api/test/integration/webhook-secrets.spec.ts` – "does not return endpoint secrets when listing endpoints" now creates the endpoint with `{ url }` only and checks that the list does not contain the secret the server returned, because a client-chosen secret is now refused.
+- `apps/api/test/integration/money.spec.ts`, `billing-periods.spec.ts` – the services under test get the test database's application-role connection (`db.app`) instead of a wrapped owner pool; assertions are unchanged.
 
 ## Checks
 

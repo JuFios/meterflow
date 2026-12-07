@@ -8,6 +8,8 @@ const QUANTITY_PATTERN = /^\d{1,14}(\.\d{1,6})?$/;
 // a longer one may already have been changed (99999999999999.99 arrives as 99999999999999.98).
 const MAX_SIGNIFICANT_DIGITS = 15;
 
+const STRICT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function isExactQuantity(quantity: number): boolean {
   const text = String(quantity);
   return QUANTITY_PATTERN.test(text) && text.replace('.', '').replace(/^0+/, '').length <= MAX_SIGNIFICANT_DIGITS;
@@ -32,20 +34,37 @@ export class EventsService {
   async ingest(tenantId: string, raw: unknown[]): Promise<{ accepted: number; duplicates: number }> {
     let accepted = 0;
     let duplicates = 0;
+    const candidateIds = new Set<string>();
+    for (const item of raw) {
+      const id = (item as Partial<UsageEvent> | null)?.customerId;
+      if (typeof id === 'string' && STRICT_UUID.test(id)) candidateIds.add(id.toLowerCase());
+    }
+    const known = await this.db.withTenant(tenantId, (q) =>
+      q.query<{ id: string }>(`SELECT id FROM customers WHERE tenant_id = $1 AND id = ANY($2::uuid[])`, [
+        tenantId,
+        [...candidateIds],
+      ]),
+    );
+    const knownIds = new Set(known.rows.map((r) => r.id.toLowerCase()));
     for (let i = 0; i < raw.length; i++) {
       const e = validate(raw[i] as Partial<UsageEvent>, i);
-      const existing = await this.db.pool.query(
-        `SELECT 1 FROM usage_events WHERE tenant_id = $1 AND idempotency_key = $2`,
-        [tenantId, e.idempotencyKey],
+      if (!knownIds.has(e.customerId.toLowerCase())) throw new BadRequestException(`events[${i}]: unknown customer`);
+      const existing = await this.db.withTenant(tenantId, (q) =>
+        q.query(`SELECT 1 FROM usage_events WHERE tenant_id = $1 AND idempotency_key = $2`, [
+          tenantId,
+          e.idempotencyKey,
+        ]),
       );
       if (existing.rowCount) {
         duplicates++;
         continue;
       }
-      await this.db.pool.query(
-        `INSERT INTO usage_events (tenant_id, idempotency_key, customer_id, meter, quantity, occurred_at)
-         VALUES ($1, $2, $3, $4, $5, $6)`,
-        [tenantId, e.idempotencyKey, e.customerId, e.meter, String(e.quantity), e.occurredAt],
+      await this.db.withTenant(tenantId, (q) =>
+        q.query(
+          `INSERT INTO usage_events (tenant_id, idempotency_key, customer_id, meter, quantity, occurred_at)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [tenantId, e.idempotencyKey, e.customerId, e.meter, String(e.quantity), e.occurredAt],
+        ),
       );
       accepted++;
     }
@@ -53,11 +72,13 @@ export class EventsService {
   }
 
   async usage(tenantId: string, customerId: string, from: Date, to: Date): Promise<Record<string, DecimalString>> {
-    const { rows } = await this.db.pool.query<{ meter: string; quantity: string }>(
-      `SELECT meter, trim_scale(sum(quantity))::text AS quantity FROM usage_events
-        WHERE tenant_id = $1 AND customer_id = $2 AND occurred_at >= $3 AND occurred_at < $4
-        GROUP BY meter`,
-      [tenantId, customerId, from, to],
+    const { rows } = await this.db.withTenant(tenantId, (q) =>
+      q.query<{ meter: string; quantity: string }>(
+        `SELECT meter, trim_scale(sum(quantity))::text AS quantity FROM usage_events
+          WHERE tenant_id = $1 AND customer_id = $2 AND occurred_at >= $3 AND occurred_at < $4
+          GROUP BY meter`,
+        [tenantId, customerId, from, to],
+      ),
     );
     return Object.fromEntries(rows.map((r) => [r.meter, r.quantity]));
   }
