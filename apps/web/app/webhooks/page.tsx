@@ -6,7 +6,6 @@ import { api } from '../api';
 interface Endpoint {
   id: string;
   url: string;
-  secret: string;
 }
 
 export default function WebhooksPage() {
@@ -24,9 +23,7 @@ export default function WebhooksPage() {
       <h1>Webhooks</h1>
       <ul>
         {endpoints.map((e) => (
-          <li key={e.id}>
-            {e.url} — secret: {e.secret}
-          </li>
+          <li key={e.id}>{e.url}</li>
         ))}
       </ul>
       <form

@@ -25,16 +25,17 @@ export class WebhooksService implements OnModuleInit, OnModuleDestroy {
     if (this.timer) clearInterval(this.timer);
   }
 
+  // Endpoint secrets are never returned: they are only needed to sign deliveries.
   async createEndpoint(tenantId: string, url: string, secret: string) {
     const { rows } = await this.db.pool.query(
-      `INSERT INTO webhook_endpoints (tenant_id, url, secret) VALUES ($1, $2, $3) RETURNING id, url, secret`,
+      `INSERT INTO webhook_endpoints (tenant_id, url, secret) VALUES ($1, $2, $3) RETURNING id, url`,
       [tenantId, url, secret],
     );
     return rows[0];
   }
 
   async listEndpoints(tenantId: string) {
-    const { rows } = await this.db.pool.query(`SELECT id, url, secret FROM webhook_endpoints WHERE tenant_id = $1`, [tenantId]);
+    const { rows } = await this.db.pool.query(`SELECT id, url FROM webhook_endpoints WHERE tenant_id = $1`, [tenantId]);
     return rows;
   }
 

@@ -229,6 +229,14 @@ Defects found in the starter code. Each one has a test that failed on the starte
 - **Fix:** the interceptor is replaced by middleware that writes one JSON line per request with an allow-list of fields: `method`, `path` (without the query string), `status`, `durationMs`, `tenantId` (when the key was accepted) and `requestId`. Headers, query strings and bodies are never logged. Because it is middleware, it also logs requests the API key check rejects, which the interceptor never saw. The request id is taken from an incoming `x-request-id` header only if it matches `[A-Za-z0-9._-]{1,64}`, otherwise generated, and is returned in the `x-request-id` response header.
 - **Alternatives considered:** keeping the headers and masking known secret headers (a deny-list misses the next header that carries a secret); logging the full URL (clients sometimes put keys in the query string).
 
+### 12. The API returned every webhook secret
+
+- **What:** `GET /v1/webhooks` selected `id, url, secret` for each endpoint and returned the signing secrets of all the tenant's endpoints on every call; `POST /v1/webhooks` echoed the secret back. The dashboard page `apps/web/app/webhooks/page.tsx` rendered them permanently next to each URL.
+- **Why it is dangerous:** the secret is what lets a receiver trust a delivery. Anyone who sees the list – a browser extension, a shared screen, a proxy log, an API key with read access – can forge webhooks that the tenant's systems accept as genuine invoices.
+- **Reproduce:** `apps/api/test/integration/webhook-secrets.spec.ts` – "does not return endpoint secrets when listing endpoints". Run `npm test`; on the starter code the list contains `secret`.
+- **Fix:** the API returns only `id` and `url` for endpoints, on create and on list; the dashboard no longer shows secrets.
+- **Alternatives considered:** masking the secret (`whsec_…abcd`) in the list (still a partial leak and no use to anyone); returning it only to some keys (there are no roles, and the secret is not needed after creation).
+
 ## Changed tests
 
 Existing tests changed in this repository, and why:
