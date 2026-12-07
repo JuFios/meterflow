@@ -221,6 +221,14 @@ Defects found in the starter code. Each one has a test that failed on the starte
 - **Fix:** in code, ingestion loads the caller's customers among the batch's ids in one query and rejects an unknown one with 400 `events[i]: unknown customer` – the same answer for another tenant's customer and for a missing one, so it does not reveal which ids exist. In the database, migration `0003_tenant_foreign_keys.sql` adds tenant-consistent foreign keys: `usage_events`, `subscriptions` and `invoices` reference `customers (tenant_id, id)`, subscriptions reference `plans (tenant_id, id)`, and `invoice_lines` gets its own `tenant_id` and references `invoices (tenant_id, id)`. A row can therefore only point at a parent of its own tenant, whatever the code does. The migration refuses to run if existing rows already cross tenants, instead of deleting them.
 - **Alternatives considered:** only the code check (a later code path could forget it); single-column foreign keys to `customers (id)` (catch missing customers but not another tenant's); relying on row-level security (it checks the row's own `tenant_id`, which here is the caller's – it cannot see that the referenced customer belongs to someone else).
 
+### 11. Request logs contained API keys
+
+- **What:** `apps/api/src/logging.interceptor.ts` logged every request as `{ method, url, headers, ms }`. The headers included `x-api-key`, and also `authorization` and `cookie` when a client sent them; the URL included the query string.
+- **Why it is dangerous:** anyone who can read the logs – a log pipeline, a support engineer, a leaked log file – gets working API keys of every tenant and can act as that tenant. Logs are kept longer and copied further than the database.
+- **Reproduce:** `apps/api/test/integration/request-log.spec.ts` – "never writes credentials to the request log" (captures everything written to stdout/stderr during an authenticated and a rejected request). Run `npm test`; on the starter code the output contains the demo key, the bearer token, the cookie and the query string.
+- **Fix:** the interceptor is replaced by middleware that writes one JSON line per request with an allow-list of fields: `method`, `path` (without the query string), `status`, `durationMs`, `tenantId` (when the key was accepted) and `requestId`. Headers, query strings and bodies are never logged. Because it is middleware, it also logs requests the API key check rejects, which the interceptor never saw. The request id is taken from an incoming `x-request-id` header only if it matches `[A-Za-z0-9._-]{1,64}`, otherwise generated, and is returned in the `x-request-id` response header.
+- **Alternatives considered:** keeping the headers and masking known secret headers (a deny-list misses the next header that carries a secret); logging the full URL (clients sometimes put keys in the query string).
+
 ## Changed tests
 
 Existing tests changed in this repository, and why:

@@ -1,11 +1,10 @@
-import { Controller, Get, Module } from '@nestjs/common';
-import { APP_INTERCEPTOR } from '@nestjs/core';
+import { Controller, Get, MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
 import { ApiController } from './api.controller';
 import { ApiKeyGuard } from './auth';
 import { Db } from './db';
 import { EventsService } from './events.service';
 import { InvoiceService } from './invoice.service';
-import { LoggingInterceptor } from './logging.interceptor';
+import { RequestLogMiddleware } from './request-log.middleware';
 import { WebhooksService } from './webhooks.service';
 
 @Controller('health')
@@ -18,13 +17,10 @@ class HealthController {
 
 @Module({
   controllers: [ApiController, HealthController],
-  providers: [
-    Db,
-    ApiKeyGuard,
-    EventsService,
-    InvoiceService,
-    WebhooksService,
-    { provide: APP_INTERCEPTOR, useClass: LoggingInterceptor },
-  ],
+  providers: [Db, ApiKeyGuard, EventsService, InvoiceService, WebhooksService],
 })
-export class AppModule {}
+export class AppModule implements NestModule {
+  configure(consumer: MiddlewareConsumer): void {
+    consumer.apply(RequestLogMiddleware).forRoutes('*');
+  }
+}

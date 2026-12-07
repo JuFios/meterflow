@@ -3,7 +3,7 @@ import type { Request } from 'express';
 import { Db } from './db';
 import { hashKey } from './seed';
 
-export type TenantRequest = Request & { tenantId: string };
+export type TenantRequest = Request & { tenantId: string; requestId: string };
 
 @Injectable()
 export class ApiKeyGuard implements CanActivate {
