@@ -41,6 +41,7 @@ Schema changes are numbered SQL files in `apps/api/migrations`, applied in order
 |---|---|---|
 | POST | `/v1/events` | `{ events: [{ idempotencyKey, customerId, meter, quantity, occurredAt }] }`; `quantity` is a JSON number with at most 14 integer, 6 fractional and 15 significant digits |
 | GET | `/v1/customers`, POST `/v1/customers` | customers |
+| GET | `/v1/customers/:id` | one customer (`id`, `name`) |
 | GET | `/v1/customers/:id/usage?from&to` | usage totals per meter, as decimal strings (`{ "api_calls": "1500" }`) |
 | POST | `/v1/invoices/run` | `{ month: "2026-11" }` – bill every subscribed customer; each invoice emits an `invoice.finalized` webhook whose `totalCents` is integer cents as a decimal string (`"4901"`) |
 | GET | `/v1/invoices`, `/v1/invoices/:id` | invoices; amounts are integer cents and line quantities decimal strings |
@@ -49,6 +50,8 @@ Schema changes are numbered SQL files in `apps/api/migrations`, applied in order
 | POST | `/v1/api-keys` | `{ name? }` – issue a new API key; the response is the only time the full key is shown |
 | GET | `/v1/api-keys` | the tenant's keys (id, prefix, name, created, last used, revoked), never their secrets |
 | POST | `/v1/api-keys/:id/revoke` | revoke a key at once; revoking the tenant's last active key is refused with 409 |
+
+A resource of another tenant is answered exactly like one that does not exist: `404` with the same body, also for malformed ids.
 
 Webhook deliveries carry `x-meterflow-signature`: hex HMAC-SHA256 of the raw body. `billing-core` also provides the timestamped scheme the dispatcher is moving to: `signWebhook` produces `t=<unix seconds>,v1=<HMAC of "t.body">` with one `v1` per active secret (for rotation), and `verifyWebhook` accepts it only within 5 minutes of the receiver's clock (replay protection), comparing in constant time.
 

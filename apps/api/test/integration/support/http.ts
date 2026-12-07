@@ -34,11 +34,15 @@ export interface TestApi {
  * Starts the whole API on a random local port against a test database.
  * `logs: true` replaces Nest's testing logger, which drops log and warn lines, with the console logger.
  */
-export async function startTestApi(db: TestDatabase, opts: { logs?: boolean } = {}): Promise<TestApi> {
+export async function startTestApi(db: TestDatabase, opts: { logs?: boolean; connectAs?: 'roles' | 'owner' } = {}): Promise<TestApi> {
   // Each API instance gets its own pools, as the application and worker roles; the API closes them on shutdown.
   const options = `-c TimeZone=${processTimeZone()}`;
-  const appDb = () => new Db(new Pool({ connectionString: roleUrl(db.name, 'app'), options }));
-  const workerDb = () => new WorkerDb(new Pool({ connectionString: roleUrl(db.name, 'worker'), options }));
+  // `connectAs: 'owner'` connects both pools as the database owner, a superuser, so row-level security does not
+  // apply. It lets a test prove that the checks in the code hold without the database's second line of defence.
+  const owner = opts.connectAs === 'owner';
+  const appDb = () => new Db(new Pool({ connectionString: owner ? db.url : roleUrl(db.name, 'app'), options }));
+  const workerDb = () =>
+    new WorkerDb(new Pool({ connectionString: owner ? db.url : roleUrl(db.name, 'worker'), options }));
 
   // The starter dispatcher polls on a timer; keep it from firing while a test runs.
   const previousInterval = process.env.DISPATCH_INTERVAL_MS;

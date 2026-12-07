@@ -1,10 +1,12 @@
-import { BadRequestException, Body, Controller, Get, HttpCode, Param, ParseIntPipe, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, HttpCode, NotFoundException, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiKeysService } from './api-keys.service';
 import { ApiKeyGuard, type TenantRequest } from './auth';
 import { CustomersService } from './customers.service';
 import { EventsService } from './events.service';
 import { InvoiceService } from './invoice.service';
 import { WebhooksService } from './webhooks.service';
+
+const INVOICE_ID = /^[1-9]\d{0,17}$/;
 
 @Controller('v1')
 @UseGuards(ApiKeyGuard)
@@ -34,8 +36,14 @@ export class ApiController {
     return this.customersService.create(req.tenantId, body.name);
   }
 
+  @Get('customers/:id')
+  customer(@Req() req: TenantRequest, @Param('id') id: string) {
+    return this.customersService.get(req.tenantId, id);
+  }
+
   @Get('customers/:id/usage')
-  usage(@Req() req: TenantRequest, @Param('id') id: string, @Query('from') from: string, @Query('to') to: string) {
+  async usage(@Req() req: TenantRequest, @Param('id') id: string, @Query('from') from: string, @Query('to') to: string) {
+    await this.customersService.get(req.tenantId, id);
     return this.events.usage(req.tenantId, id, new Date(from), new Date(to));
   }
 
@@ -51,7 +59,8 @@ export class ApiController {
   }
 
   @Get('invoices/:id')
-  getInvoice(@Req() req: TenantRequest, @Param('id', ParseIntPipe) id: number) {
+  getInvoice(@Req() req: TenantRequest, @Param('id') id: string) {
+    if (!INVOICE_ID.test(id)) throw new NotFoundException();
     return this.invoices.get(req.tenantId, id);
   }
 

@@ -65,7 +65,7 @@ export class InvoiceService {
     return rows;
   }
 
-  async get(tenantId: string, id: number) {
+  async get(tenantId: string, id: string) {
     const { rows } = await this.db.withTenant(tenantId, (q) =>
       q.query(`SELECT * FROM invoices WHERE tenant_id = $1 AND id = $2`, [tenantId, id]),
     );
