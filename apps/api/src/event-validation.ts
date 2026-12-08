@@ -1,3 +1,5 @@
+import { isInstant } from './instant';
+
 export type EventStatus = 'accepted' | 'duplicate' | 'conflict' | 'rejected';
 
 export type RejectReason =
@@ -72,7 +74,7 @@ const MESSAGES: Record<ShapeReason, string> = {
   invalid_customer_id: 'customerId must be a UUID',
   invalid_meter: 'meter must be a string of 1 to 64 characters without NUL',
   invalid_quantity: 'quantity must be a positive number with at most 14 integer, 6 fractional and 15 significant digits',
-  invalid_occurred_at: 'occurredAt must be a date-time string',
+  invalid_occurred_at: 'occurredAt must be an RFC 3339 date-time with an offset, e.g. 2026-11-30T23:30:00Z',
 };
 
 type Invalid = { ok: false; reason: RejectReason; message: string };
@@ -91,7 +93,7 @@ export function validateEvent(raw: unknown): { ok: true; event: ValidEvent } | I
   if (typeof e.quantity !== 'number' || !(e.quantity > 0) || !isExactQuantity(e.quantity)) {
     return invalid('invalid_quantity');
   }
-  if (typeof e.occurredAt !== 'string' || Number.isNaN(Date.parse(e.occurredAt))) return invalid('invalid_occurred_at');
+  if (!isInstant(e.occurredAt)) return invalid('invalid_occurred_at');
   return {
     ok: true,
     event: {

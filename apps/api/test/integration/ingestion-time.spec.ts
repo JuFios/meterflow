@@ -43,4 +43,20 @@ describe('ingestion and time', () => {
     const instants = rows.map((r) => r.occurred_at.toISOString());
     expect(instants.length <= 1 ? 'at most one instant' : instants).toBe('at most one instant');
   });
+
+  it('rejects occurredAt without an offset', async () => {
+    const res = await new EventsService(db.app).ingest(DEMO.acme, [
+      {
+        idempotencyKey: 'naive',
+        customerId: DEMO.acmeCustomer,
+        meter: 'api_calls',
+        quantity: 1,
+        occurredAt: '2026-11-30T23:30:00',
+      },
+    ]);
+
+    expect(res.results[0]).toMatchObject({ status: 'rejected', reason: 'invalid_occurred_at' });
+    const { rows } = await db.pool.query(`SELECT 1 FROM usage_events WHERE idempotency_key = 'naive'`);
+    expect(rows).toHaveLength(0);
+  });
 });

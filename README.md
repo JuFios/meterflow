@@ -39,7 +39,7 @@ Schema changes are numbered SQL files in `apps/api/migrations`, applied in order
 
 | Method | Path | Purpose |
 |---|---|---|
-| POST | `/v1/events` | `{ events: [{ idempotencyKey, customerId, meter, quantity, occurredAt }] }`; `quantity` is a JSON number with at most 14 integer, 6 fractional and 15 significant digits. The batch is applied in one transaction; the answer (200) has one result per event in input order – `accepted`, `duplicate`, or `rejected` with a `reason` – and the counters `accepted`, `duplicates`, `conflicts`, `rejected` |
+| POST | `/v1/events` | `{ events: [{ idempotencyKey, customerId, meter, quantity, occurredAt }] }`; `quantity` is a JSON number with at most 14 integer, 6 fractional and 15 significant digits. `occurredAt` is an RFC 3339 date-time with an explicit offset (`2026-11-30T23:30:00Z`); without one the event is rejected. The batch is applied in one transaction; the answer (200) has one result per event in input order – `accepted`, `duplicate`, or `rejected` with a `reason` – and the counters `accepted`, `duplicates`, `conflicts`, `rejected` |
 | GET | `/v1/customers`, POST `/v1/customers` | customers |
 | GET | `/v1/customers/:id` | one customer (`id`, `name`) |
 | GET | `/v1/customers/:id/usage?from&to` | usage totals per meter, as decimal strings (`{ "api_calls": "1500" }`) |
@@ -153,7 +153,7 @@ Volume pricing is deliberately not monotonic or continuous: the whole quantity i
 
 - All billing time is UTC. A billing period is a calendar month in UTC, `[YYYY-MM-01T00:00Z, first day of the next month 00:00Z)`. Nothing depends on the time zone of the server process or of the database session; CI runs the whole suite under four time zones (`npm run test:tz`).
 - Intervals are half-open everywhere – periods and usage queries: the start belongs to the interval, the end already to the next one, so every instant belongs to exactly one period.
-- Instants with an offset are converted to UTC before the period is chosen.
+- Every instant the API accepts carries an explicit offset (`Z` or `±hh:mm`) and is converted to UTC before the period is chosen. A timestamp without an offset is refused (found issue 16): it would be read in the time zone of the database session.
 
 | Event time | Billing period | Why |
 |---|---|---|
@@ -162,6 +162,7 @@ Volume pricing is deliberately not monotonic or continuous: the whole quantity i
 | `2026-12-01T01:30:00+02:00` | 2026-11 | = `2026-11-30T23:30Z` |
 | `2026-11-30T20:00:00-05:00` | 2026-12 | = `2026-12-01T01:00Z` |
 | `2028-02-29T12:00:00Z` | 2028-02 (29 days) | leap year |
+| `2026-12-01T00:00:00` (no offset) | refused | ambiguous: its instant would depend on the database session |
 
 Proration splits a monthly amount by whole UTC days of that specific month: `amount × days / days in the month`, rounded once, half away from zero, so a credit is the exact mirror of the matching charge. A segment `[from, to)` starts and ends at midnight UTC and stays inside one month.
 
@@ -294,6 +295,14 @@ Defects found in the starter code. Each one has a test that failed on the starte
 - **Reproduce:** `apps/api/test/integration/ingestion-batches.spec.ts` – "stores only the events it reports as accepted" (invalid quantity, unknown customer) and "writes nothing when the database fails in the middle of a batch" (a test trigger fails the second insert). Run `npm test`; on the code before the fix the first event of each batch is stored while the response reports none. The red tests alone are commit `test(events): show that a rejected batch leaves earlier events stored`.
 - **Fix:** a batch is applied in one transaction and answered event by event. Every event is validated first; then, in one tenant transaction, the customers are checked and all remaining events are inserted with one statement (`INSERT … SELECT … FROM unnest(…) ORDER BY idempotency_key ON CONFLICT DO NOTHING RETURNING idempotency_key`). Any failure rolls back the whole batch and answers 500; a retry is safe because of the unique idempotency keys. The response (HTTP 200) has one result per event, in input order – `accepted`, `duplicate` or `rejected` with a reason such as `invalid_quantity` or `unknown_customer` – plus counters. An invalid event no longer stops the others. Inserting in key order gives concurrent batches the same lock order, so batches sharing keys cannot deadlock.
 - **Alternatives considered:** all-or-nothing – reject the whole batch if any event is invalid (one bad event from a machine producer blocks its whole stream, and some reasons depend on server state the client cannot fix before retrying, so the batch could be stuck forever); keeping per-event transactions and reporting which ones were written (a crash between them still leaves a batch half-applied with no response at all).
+
+### 16. A timestamp without an offset meant whatever the database session said
+
+- **What:** `occurredAt` was checked only with JavaScript's `Date.parse`, which accepts `2026-11-30T23:30:00` without an offset (and reads it in the server process's time zone). Postgres then stored the same text in the time zone of the database session. One input meant different instants depending on how a server and its connection were configured.
+- **Why it is dangerous:** the instant decides the billing period. With a session in `Pacific/Kiritimati` (UTC+14) the event above is stored as `2026-11-30T09:30Z`, with a session in UTC as `23:30Z`; near a month boundary the same event is billed in different months by differently configured instances, and the README's promise that nothing depends on the time zone was false.
+- **Reproduce:** `apps/api/test/integration/ingestion-time.spec.ts` – "does not let the database session time zone decide when an event happened" sends the same naive timestamp through two connections whose sessions use UTC and `Pacific/Kiritimati`. Run `npm test`; on the code before the fix two different instants, 14 hours apart, are stored. The red test alone is commit `test(events): show that a timestamp without an offset depends on the database session`.
+- **Fix:** `occurredAt` must be an RFC 3339 date-time with an explicit offset (`Z` or `±hh:mm`), checked by `isInstant` in `apps/api/src/instant.ts` without `Date.parse`: real calendar dates only (no 30 February), no leap seconds, at most six fractional digits (Postgres keeps microseconds; more are refused, not rounded), years 0001–9999 and offsets within ±14:00, so every accepted value is stored by Postgres exactly and nothing a client sends can fail the batch's statement. Anything else is the event's own result `rejected` / `invalid_occurred_at`. The client's text is passed to Postgres unchanged, so the offset it carries decides the instant.
+- **Alternatives considered:** reading a naive timestamp as UTC (silently guesses what the producer meant – a producer sending local time would be billed hours off without any signal); pinning the database session to UTC (fixes this server but still guesses the producer's meaning, and the next configuration mistake brings the problem back).
 
 ## Changed tests
 

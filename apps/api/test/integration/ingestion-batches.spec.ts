@@ -121,7 +121,15 @@ describe('ingestion batches', () => {
   it('rejects values Postgres cannot store without failing the batch', async () => {
     const res = await api.request('POST', '/v1/events', {
       key: DEMO_KEYS.acme,
-      body: { events: [event('ok'), event('bad\u0000key'), event('m1', { meter: 'api\u0000calls' })] },
+      body: {
+        events: [
+          event('ok'),
+          event('bad\u0000key'),
+          event('m1', { meter: 'api\u0000calls' }),
+          event('y0', { occurredAt: '0000-01-01T00:00:00Z' }),
+          event('off16', { occurredAt: '2026-11-01T00:00:00+16:00' }),
+        ],
+      },
     });
 
     expect(res.status).toBe(200);
@@ -129,6 +137,8 @@ describe('ingestion batches', () => {
     expect(res.body.results[1]).toMatchObject({ status: 'rejected', reason: 'invalid_idempotency_key' });
     expect(res.body.results[1]).not.toHaveProperty('idempotencyKey');
     expect(res.body.results[2]).toMatchObject({ status: 'rejected', reason: 'invalid_meter' });
-    expect(await storedKeys(db, ['ok', 'm1'])).toEqual(['ok']);
+    expect(res.body.results[3]).toMatchObject({ status: 'rejected', reason: 'invalid_occurred_at' });
+    expect(res.body.results[4]).toMatchObject({ status: 'rejected', reason: 'invalid_occurred_at' });
+    expect(await storedKeys(db, ['ok', 'm1', 'y0', 'off16'])).toEqual(['ok']);
   });
 });

@@ -44,7 +44,7 @@ describe('validateEvent', () => {
     expect(reasonOf({ ...valid, quantity })).toBe('invalid_quantity');
   });
 
-  it.each([undefined, 'not a date'])('rejects the occurredAt %j', (occurredAt) => {
+  it.each([undefined, 'not a date', '2026-11-30T23:30:00', '2026-02-30T00:00:00Z'])('rejects the occurredAt %j', (occurredAt) => {
     expect(reasonOf({ ...valid, occurredAt })).toBe('invalid_occurred_at');
   });
 
