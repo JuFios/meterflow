@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Body,
+  ConflictException,
   Controller,
   Get,
   HttpCode,
@@ -26,12 +27,18 @@ import type { TokenBucketLimiter } from './rate-limit';
 import { ReconciliationService } from './reconciliation.service';
 import { SubscriptionsService } from './subscriptions.service';
 import { TenantRateLimitGuard } from './tenant-rate-limit.guard';
+import { DeliveryStatus, WebhookDeliveriesService } from './webhook-deliveries.service';
 import { WebhooksService } from './webhooks.service';
 
 /** The most events one request may carry. */
 export const MAX_BATCH_EVENTS = 1000;
 
 const INVOICE_ID = /^[1-9]\d{0,17}$/;
+const DELIVERY_ID = /^[1-9]\d{0,17}$/;
+const KEYSET_ID = /^\d{1,18}$/;
+const DELIVERY_STATUSES: readonly string[] = ['pending', 'succeeded', 'dead'];
+const DELIVERIES_DEFAULT_LIMIT = 50;
+const DELIVERIES_MAX_LIMIT = 100;
 
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
 // The period of a month must start and end within the years 0001-9999, which instants are limited to.
@@ -52,6 +59,7 @@ export class ApiController {
     private readonly reconciliation: ReconciliationService,
     private readonly subscriptions: SubscriptionsService,
     private readonly webhooks: WebhooksService,
+    private readonly deliveries: WebhookDeliveriesService,
     private readonly apiKeys: ApiKeysService,
     @Inject(INGEST_LIMITER) private readonly ingestLimiter: TokenBucketLimiter,
   ) {}
@@ -165,6 +173,55 @@ export class ApiController {
   @Get('webhooks')
   listWebhooks(@Req() req: TenantRequest) {
     return this.webhooks.listEndpoints(req.tenantId);
+  }
+
+  @Get('webhooks/deliveries')
+  listDeliveries(
+    @Req() req: TenantRequest,
+    @Query('status') status: unknown,
+    @Query('endpointId') endpointId: unknown,
+    @Query('before') before: unknown,
+    @Query('limit') limit: unknown,
+  ) {
+    if (status !== undefined && (typeof status !== 'string' || !DELIVERY_STATUSES.includes(status))) {
+      throw new BadRequestException('status must be pending, succeeded or dead');
+    }
+    if (endpointId !== undefined && (typeof endpointId !== 'string' || !KEYSET_ID.test(endpointId))) {
+      throw new BadRequestException('endpointId must be an id');
+    }
+    if (before !== undefined && (typeof before !== 'string' || !KEYSET_ID.test(before))) {
+      throw new BadRequestException('before must be a delivery id');
+    }
+    let count = DELIVERIES_DEFAULT_LIMIT;
+    if (limit !== undefined) {
+      if (typeof limit !== 'string' || !/^\d{1,3}$/.test(limit)) throw new BadRequestException('limit must be 1 to 100');
+      count = Number(limit);
+      if (count < 1 || count > DELIVERIES_MAX_LIMIT) throw new BadRequestException('limit must be 1 to 100');
+    }
+    return this.deliveries.list(req.tenantId, {
+      status: status as DeliveryStatus | undefined,
+      endpointId: endpointId as string | undefined,
+      before: before as string | undefined,
+      limit: count,
+    });
+  }
+
+  @Get('webhooks/deliveries/:id/attempts')
+  async deliveryAttempts(@Req() req: TenantRequest, @Param('id') id: string) {
+    if (!DELIVERY_ID.test(id)) throw new NotFoundException();
+    const attempts = await this.deliveries.attempts(req.tenantId, id);
+    if (attempts === null) throw new NotFoundException();
+    return attempts;
+  }
+
+  @Post('webhooks/deliveries/:id/retry')
+  @HttpCode(200)
+  async retryDelivery(@Req() req: TenantRequest, @Param('id') id: string) {
+    if (!DELIVERY_ID.test(id)) throw new NotFoundException();
+    const result = await this.deliveries.retry(req.tenantId, id);
+    if (result === 'not_found') throw new NotFoundException();
+    if (result === 'not_dead') throw new ConflictException('only a dead delivery can be retried');
+    return result;
   }
 
   @Post('api-keys')

@@ -66,6 +66,7 @@ interface AcmeIds {
   invoice: string;
   keys: string[];
   webhook: string;
+  delivery: string;
 }
 
 interface MatrixContext {
@@ -341,6 +342,44 @@ const matrix: MatrixRow[] = [
     },
   },
   {
+    name: "another tenant's delivery attempts are not found",
+    check: async ({ api, acme }) => {
+      const own = await api.request('GET', `/v1/webhooks/deliveries/${acme.delivery}/attempts`, { key: DEMO_KEYS.acme });
+      expect(own.status).toBe(200);
+      const foreign = await api.request('GET', `/v1/webhooks/deliveries/${acme.delivery}/attempts`, {
+        key: DEMO_KEYS.globex,
+      });
+      const missing = await api.request('GET', '/v1/webhooks/deliveries/999999/attempts', { key: DEMO_KEYS.globex });
+      expect(foreign.status).toBe(404);
+      expect(foreign.body).toEqual(missing.body);
+    },
+  },
+  {
+    name: "another tenant's delivery cannot be retried",
+    check: async ({ api, db, acme }) => {
+      await db.pool.query(`UPDATE webhook_deliveries SET status = 'dead' WHERE id = $1`, [acme.delivery]);
+      const foreign = await api.request('POST', `/v1/webhooks/deliveries/${acme.delivery}/retry`, {
+        key: DEMO_KEYS.globex,
+      });
+      const missing = await api.request('POST', '/v1/webhooks/deliveries/999999/retry', { key: DEMO_KEYS.globex });
+      expect(foreign.status).toBe(404);
+      expect(foreign.body).toEqual(missing.body);
+      const { rows } = await db.pool.query('SELECT status FROM webhook_deliveries WHERE id = $1', [acme.delivery]);
+      expect(rows).toEqual([{ status: 'dead' }]);
+    },
+  },
+  {
+    name: "the deliveries list shows only the caller's deliveries",
+    check: async ({ api, acme }) => {
+      const own = await api.request('GET', '/v1/webhooks/deliveries', { key: DEMO_KEYS.acme });
+      expect(idsOf(own.body)).toContain(acme.delivery);
+      const res = await api.request('GET', '/v1/webhooks/deliveries', { key: DEMO_KEYS.globex });
+      expect(res.status).toBe(200);
+      expect(idsOf(res.body)).not.toContain(acme.delivery);
+      expect(res.body).toEqual([]);
+    },
+  },
+  {
     name: "GET another tenant's customer subscriptions is 404, identical to an unknown one",
     check: async ({ api, acme }) => {
       const foreign = await api.request('GET', `/v1/customers/${acme.customer}/subscriptions`, { key: DEMO_KEYS.globex });
@@ -481,6 +520,14 @@ describe.each([
       body: { url: 'http://127.0.0.1:9/hook' }, // a closed local port: dispatch tests never reach the network
     });
     expect(webhook.status).toBe(201);
+    // The owner queues a message; the trigger creates the delivery to the endpoint above.
+    await db.pool.query(`INSERT INTO outbox (tenant_id, type, payload) VALUES ($1, 'invoice.issued', '{}')`, [
+      DEMO.acme,
+    ]);
+    const delivery = await db.pool.query<{ id: string }>('SELECT id FROM webhook_deliveries WHERE tenant_id = $1', [
+      DEMO.acme,
+    ]);
+    expect(delivery.rows).toHaveLength(1);
     const extra = await api.request('POST', '/v1/api-keys', {
       key: DEMO_KEYS.acme,
       body: { name: 'extra' },
@@ -494,6 +541,7 @@ describe.each([
       invoice: String(run.body.invoiceIds[0]),
       keys: idsOf(keys.body),
       webhook: String(webhook.body.id),
+      delivery: String(delivery.rows[0].id),
     };
     expect(acme.keys.length).toBeGreaterThanOrEqual(2);
   });

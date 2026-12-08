@@ -24,6 +24,7 @@ import { RequestLogMiddleware } from './request-log.middleware';
 import { SubscriptionsService } from './subscriptions.service';
 import { TenantRateLimitGuard } from './tenant-rate-limit.guard';
 import { WEBHOOK_DESTINATION_POLICY } from './webhook-destination';
+import { WebhookDeliveriesService } from './webhook-deliveries.service';
 import { WebhookDispatcher } from './webhook-dispatcher';
 import { WebhooksService } from './webhooks.service';
 import { WorkerDb } from './worker-db';
@@ -58,6 +59,7 @@ class HealthController {
     InvoiceService,
     ReconciliationService,
     SubscriptionsService,
+    WebhookDeliveriesService,
     WebhookDispatcher,
     WebhooksService,
   ],

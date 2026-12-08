@@ -19,6 +19,7 @@ const TENANT_TABLES = [
   'late_periods',
   'webhook_endpoints',
   'webhook_secrets',
+  'webhook_attempts',
   'outbox',
   'webhook_deliveries',
   'api_keys',
