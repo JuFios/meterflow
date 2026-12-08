@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { DecimalString } from '@meterflow/billing-core';
 import { Db, Queryable } from './db';
+import { lockPeriodsShared } from './period-lock';
 import {
   EventResult,
   IngestResult,
@@ -84,13 +85,15 @@ export class EventsService {
         if (candidates.length > 0) {
           // The unique constraint on (tenant_id, idempotency_key) decides: of any number of racing inserts of one
           // key exactly one stores a row. Rows sorted by key give concurrent batches the same lock order.
-          const inserted = await q.query<{ idempotency_key: string }>(
+          // Billing of a month excludes writers of that month, so the late check below cannot miss an issuing.
+          await lockPeriodsShared(q, tenantId, candidates.map((c) => c.event.occurredAt));
+          const inserted = await q.query<{ idempotency_key: string; customer_id: string; occurred_at: Date }>(
             `INSERT INTO usage_events (tenant_id, idempotency_key, customer_id, meter, quantity, occurred_at)
              SELECT $1, i.k, i.c, i.m, i.q::numeric, i.t::timestamptz
                FROM unnest($2::text[], $3::uuid[], $4::text[], $5::text[], $6::text[]) AS i (k, c, m, q, t)
               ORDER BY i.k
              ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
-             RETURNING idempotency_key`,
+             RETURNING idempotency_key, customer_id, occurred_at`,
             [
               tenantId,
               candidates.map((c) => c.event.idempotencyKey),
@@ -101,6 +104,22 @@ export class EventsService {
             ],
           );
           for (const r of inserted.rows) insertedKeys.add(r.idempotency_key);
+          // An event stored for a month whose invoice is already issued is not in that invoice: mark the month.
+          // Only stored events mark; duplicates and conflicts insert nothing, so they never do. Marks are inserted
+          // in key order: two batches inserting the same new marks wait for each other's row, so they must agree on it.
+          if (inserted.rows.length > 0) {
+            await q.query(
+              `INSERT INTO late_periods (tenant_id, customer_id, period_start)
+               SELECT DISTINCT $1::uuid, r.c, date_trunc('month', r.t AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'
+                 FROM unnest($2::uuid[], $3::timestamptz[]) AS r (c, t)
+                WHERE EXISTS (SELECT 1 FROM invoices i WHERE i.tenant_id = $1 AND i.customer_id = r.c
+                                AND i.period_start = date_trunc('month', r.t AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'
+                                AND i.status = 'issued')
+                ORDER BY 2, 3
+               ON CONFLICT DO NOTHING`,
+              [tenantId, inserted.rows.map((r) => r.customer_id), inserted.rows.map((r) => r.occurred_at)],
+            );
+          }
         }
         for (const c of candidates) {
           if (insertedKeys.has(c.event.idempotencyKey)) {

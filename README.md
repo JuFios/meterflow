@@ -389,6 +389,7 @@ Existing tests changed in this repository, and why:
 - `apps/api/test/integration/rls.spec.ts`, `tenant-isolation.spec.ts` – the invoices they insert directly are drafts instead of `final`, and the line in `rls.spec.ts` names its `kind`: since migration 0011 an invoice is always inserted as a draft (`final` is no longer a status) and a line must say what it is; the assertions are unchanged.
 - `apps/api/test/integration/migration-0003.spec.ts` – "rejects an invoice line of another tenant's invoice" inserts the invoice as a draft and the line with a `kind`, for the same reason; it still expects the foreign-key violation.
 - `apps/api/test/integration/migration-0002.spec.ts` – the invoice it stores before migrating has the status `final`, the only status the starter wrote, instead of `open`; migration 0011 refuses statuses the starter never used, and this test migrates to the latest version.
+- `apps/api/test/integration/rls.spec.ts` – the list of tenant tables includes `late_periods`, which migration 0013 adds; the checks are unchanged.
 
 ## Checks
 

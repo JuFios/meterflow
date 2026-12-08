@@ -16,6 +16,7 @@ const TENANT_TABLES = [
   'usage_daily',
   'invoices',
   'invoice_lines',
+  'late_periods',
   'webhook_endpoints',
   'webhook_secrets',
   'outbox',

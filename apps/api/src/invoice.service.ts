@@ -3,6 +3,7 @@ import { monthPeriod, parsePlan, ratePeriod } from '@meterflow/billing-core';
 import type { Segment } from '@meterflow/billing-core';
 import { Db } from './db';
 import { EventsService } from './events.service';
+import { lockPeriodExclusive } from './period-lock';
 
 export type DocumentStatus = 'draft' | 'issued' | 'void';
 
@@ -63,6 +64,7 @@ export class InvoiceService {
     const results: RunResult['results'] = [];
     for (const customerId of customers) {
       const result = await this.db.withTenant(tenantId, async (q) => {
+        await lockPeriodExclusive(q, tenantId, start);
         const history = await q.query<{ started_at: Date; ended_at: Date | null; definition: unknown }>(
           `SELECT s.started_at, s.ended_at, p.definition
              FROM subscriptions s JOIN plans p ON p.tenant_id = s.tenant_id AND p.id = s.plan_id
@@ -160,6 +162,13 @@ export class InvoiceService {
    */
   async void(tenantId: string, id: string): Promise<{ id: number; status: 'void'; voidedAdjustmentIds: number[] }> {
     return this.db.withTenant(tenantId, async (q) => {
+      // The period lock comes first, so the invoice's period is read without a lock to know which one to take.
+      const period = await q.query<{ period_start: Date }>(
+        `SELECT period_start FROM invoices WHERE tenant_id = $1 AND id = $2`,
+        [tenantId, id],
+      );
+      if (period.rows.length === 0) throw new NotFoundException();
+      await lockPeriodExclusive(q, tenantId, period.rows[0].period_start.toISOString());
       const found = await q.query<{
         id: string;
         status: DocumentStatus;
