@@ -24,6 +24,10 @@ services:
       DATABASE_URL: postgres://meterflow_app:meterflow_app@postgres:5432/meterflow
       WORKER_DATABASE_URL: postgres://meterflow_worker:meterflow_worker@postgres:5432/meterflow
       WEBHOOK_SECRET_KEY: ZGV2LW9ubHktd2ViaG9vay1zZWNyZXQta2V5LTAwMDA=
+      INGEST_RATE_PER_SECOND: 2000
+      INGEST_BURST: 10000
+      TENANT_RATE_PER_SECOND: 50
+      TENANT_BURST: 100
     depends_on: { postgres: { condition: service_healthy }, migrate: { condition: service_completed_successfully } }
     ports: ["3001:3001"]
   web:

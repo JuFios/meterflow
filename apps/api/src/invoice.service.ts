@@ -25,7 +25,7 @@ export class InvoiceService {
     const plans = subs.map((sub) => parsePlan(sub.definition));
     const invoiceIds: number[] = [];
     for (const [i, sub] of subs.entries()) {
-      const usage = await this.events.usage(tenantId, sub.customer_id, period.start, period.end);
+      const usage = await this.events.usage(tenantId, sub.customer_id, period.start.toISOString(), period.end.toISOString());
       const rated = ratePlan(plans[i], usage);
       const inv = await this.db.withTenant(tenantId, (q) =>
         q.query<{ id: string }>(

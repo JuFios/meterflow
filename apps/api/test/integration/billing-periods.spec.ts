@@ -3,7 +3,7 @@ import { InvoiceService } from '../../src/invoice.service';
 import { DEMO, seedDemo } from '../../src/seed';
 import { TestDatabase, createTestDatabase } from './support/test-db';
 
-const utc = (iso: string) => new Date(`${iso}T00:00:00Z`);
+const utc = (iso: string) => `${iso}T00:00:00Z`;
 
 describe('billing period boundaries', () => {
   let db: TestDatabase;

@@ -1,11 +1,10 @@
-import { BadRequestException } from '@nestjs/common';
 import { PlanDefinitionError } from '@meterflow/billing-core';
 import { EventsService } from '../../src/events.service';
 import { InvoiceService } from '../../src/invoice.service';
 import { DEMO, seedDemo } from '../../src/seed';
 import { TestDatabase, createTestDatabase } from './support/test-db';
 
-const utc = (day: string) => new Date(`${day}T00:00:00Z`);
+const utc = (day: string) => `${day}T00:00:00Z`;
 
 describe('money and quantities', () => {
   let db: TestDatabase;
@@ -54,7 +53,8 @@ describe('money and quantities', () => {
         quantity,
         occurredAt: '2026-11-15T00:00:00Z',
       };
-      await expect(events.ingest(DEMO.acme, [event])).rejects.toThrow(BadRequestException);
+      const result = await events.ingest(DEMO.acme, [event]);
+      expect(result.results[0]).toMatchObject({ status: 'rejected', reason: 'invalid_quantity' });
 
       const { rows } = await db.pool.query<{ n: number }>(
         `SELECT count(*)::int AS n FROM usage_events WHERE idempotency_key = $1`,

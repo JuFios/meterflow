@@ -213,6 +213,13 @@ describe('parsePlan', () => {
     ['missing meters', { ...seed(), meters: undefined }, 'meters'],
     ['array meters', { ...seed(), meters: [] }, 'meters'],
     ['a null meter', { ...seed(), meters: { storage_gb: null } }, 'meters.storage_gb'],
+    // The meter catalog and usage events accept keys of 1 to 64 characters.
+    ['an empty meter key', { ...seed(), meters: { '': { model: 'per_unit', unitPrice: '1' } } }, 'meters.'],
+    [
+      'a meter key over 64 characters',
+      { ...seed(), meters: { ['m'.repeat(65)]: { model: 'per_unit', unitPrice: '1' } } },
+      `meters.${'m'.repeat(65)}`,
+    ],
     [
       'an unknown model',
       { ...seed(), meters: { storage_gb: { model: 'flat' } } },

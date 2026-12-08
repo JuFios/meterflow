@@ -128,9 +128,11 @@ describe('migration 0002: exact quantities', () => {
       `SELECT table_name, data_type FROM information_schema.columns
        WHERE table_schema = 'public' AND column_name = 'quantity' ORDER BY 1`,
     );
-    expect(cols.rows).toEqual([
+    // Later migrations add quantity columns of their own; none of them may be a float.
+    expect(cols.rows).toEqual(expect.arrayContaining([
       { table_name: 'invoice_lines', data_type: 'numeric' },
       { table_name: 'usage_events', data_type: 'numeric' },
-    ]);
+    ]));
+    expect(cols.rows.filter((r) => r.data_type !== 'numeric')).toEqual([]);
   });
 });

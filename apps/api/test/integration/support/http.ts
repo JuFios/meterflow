@@ -1,10 +1,12 @@
 import { ConsoleLogger, INestApplication, Type } from '@nestjs/common';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import type { AddressInfo } from 'net';
 import { WEBHOOK_SECRET_KEY } from '../../../src/config';
 import { AppModule } from '../../../src/app.module';
 import { Pool } from 'pg';
 import { Db } from '../../../src/db';
+import { configureHttp } from '../../../src/http-setup';
 import { WorkerDb } from '../../../src/worker-db';
 import { TEST_WEBHOOK_KEY } from './keys';
 import { TestDatabase, processTimeZone, roleUrl } from './test-db';
@@ -58,7 +60,9 @@ export async function startTestApi(db: TestDatabase, opts: { logs?: boolean; con
       .useValue(TEST_WEBHOOK_KEY);
     if (opts.logs) builder.setLogger(new ConsoleLogger());
     const moduleRef = await builder.compile();
-    app = moduleRef.createNestApplication();
+    const express = moduleRef.createNestApplication<NestExpressApplication>();
+    configureHttp(express);
+    app = express;
     await app.listen(0, '127.0.0.1');
   } catch (err) {
     await app?.close();
