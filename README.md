@@ -85,6 +85,21 @@ A key that is already stored is not checked again: the event is compared with th
 
 A webhook is a POST with the body `{"id": "<webhook id>", "type": "invoice.issued", "createdAt": "<ISO time>", "data": {…}}` and the headers `x-meterflow-webhook-id` (the same id, identical on every retry and every endpoint – receivers use it to skip a message they already processed) and `x-meterflow-signature: t=<unix seconds>,v1=<hex>[,v1=<hex>]`. Each `v1` is the HMAC-SHA256 of `<t>.<raw body>` with one of the endpoint's valid secrets; there are two during a rotation. Every attempt is signed afresh with the time of that attempt. A receiver verifies with `verifyWebhook` from `billing-core`: it accepts a signature only within 5 minutes of its own clock, so a captured request cannot be replayed later, and compares in constant time. **This replaces the starter's header, a hex HMAC of the body alone with no timestamp, under the same name: receivers built for the starter must switch to the new check.** `sign` and `verify` stay in `billing-core`, marked deprecated.
 
+A receiver verifies the raw body, as received, before parsing it:
+
+```ts
+import { verifyWebhook } from '@meterflow/billing-core';
+
+const check = verifyWebhook(
+  req.headers['x-meterflow-signature'],
+  rawBody,
+  [process.env.METERFLOW_WEBHOOK_SECRET], // during a rotation, the new secret and the previous one
+  Math.floor(Date.now() / 1000), // accepted within 300 seconds of the signature's timestamp
+);
+if (!check.ok) return res.status(400).end(); // check.reason: malformed, outside_tolerance or no_match
+if (alreadyProcessed(req.headers['x-meterflow-webhook-id'])) return res.status(200).end();
+```
+
 ### Webhook secrets
 
 The server generates each endpoint's signing secret (`whsec_` + 32 random bytes, base64url) and returns it once, in the response that creates the endpoint; a client-chosen secret is refused. Secrets are stored encrypted with AES-256-GCM under `WEBHOOK_SECRET_KEY` (base64 of 32 bytes, `openssl rand -base64 32`), with a fresh nonce per secret and the tenant and endpoint id as associated data, so a ciphertext copied to another row does not decrypt. The API refuses to start without a valid key. Only the webhook dispatcher reads secrets, inside a transaction scoped to the message's tenant; the API role can write them but not read them. Secrets created by the starter were exposed by found issue 12: `npm run migrate` encrypts them and then drops their plaintext column, but they should be rotated. `POST /v1/webhooks/:id/rotate-secret` gives an endpoint a new secret, returned once; the previous one stays valid for 24 hours, so a receiver can switch without missing a delivery, and any older secret expires at once – at most two are valid. Rotations of one endpoint wait for each other, so two at once still leave one current secret. An endpoint whose secret does not decrypt or is empty gets no request at all (the attempt is logged as `secret_unavailable`) rather than an unsigned one.
@@ -171,12 +186,23 @@ is already an index-only scan; its problem is correctness (the index is not uniq
 - **Transaction-local, not session setting:** a session `SET` would stay on the pooled connection and give the next request on it the previous tenant. The transaction-local setting ends with `COMMIT` or `ROLLBACK`, and a connection whose rollback fails is destroyed. Tested on a pool of one connection.
 - **Both lines proven alone:** the isolation matrix (`tenant-isolation.spec.ts`) runs every "another tenant's id" case twice: as `meterflow_app`, and as the owner, a superuser for whom row-level security does not apply, so only the code checks protect. The matrix includes the webhook dispatcher: a message is delivered only to its own tenant's endpoints. Separate tests run the starter's unscoped queries through `meterflow_app` and show the database refusing them. Webhook secrets have a third line: the ciphertext is bound to its tenant and endpoint, so a secret copied to another tenant's row cannot be decrypted.
 - **Row-level security and foreign keys catch different things:** a policy checks the `tenant_id` of the row being written, which is the caller's own. It cannot see that the customer the row points to belongs to another tenant. Composite foreign keys such as `(tenant_id, customer_id) → customers (tenant_id, id)` catch that (found issue 10), because reference checks ignore row-level security.
-- **Roles and the paths that cross tenants:** authentication happens before the tenant is known. The API role cannot select from the key hashes directly, so it calls `api_key_lookup(id)`, a `SECURITY DEFINER` function owned by `meterflow_auth`, which can read only the columns needed and returns the tenant and hash of an active key with that id only. The webhook dispatcher (`meterflow_worker`) reads and marks the outbox of every tenant, but it reads endpoints and secrets only inside a transaction scoped to the message's tenant. No service role has `BYPASSRLS`.
+- **Roles and the paths that cross tenants:** authentication happens before the tenant is known. The API role cannot select from the key hashes directly, so it calls `api_key_lookup(id)`, a `SECURITY DEFINER` function owned by `meterflow_auth`, which can read only the columns needed and returns the tenant and hash of an active key with that id only. The worker (`meterflow_worker`) reads the outbox and works the deliveries of every tenant, and lists tenant ids to close months, but it reads endpoints and secrets only inside a transaction scoped to the delivery's tenant, and bills a tenant only through the application role scoped to it. No service role has `BYPASSRLS`.
 - **Least privilege:** grants follow what the code does, down to columns. The API role cannot select key hashes (only through `api_key_lookup`, one key by id) or webhook secrets, cannot update or delete usage events, invoices or invoice lines, and has no access to `tenants` or `schema_migrations`. A test checks that every table the API and dispatcher roles can touch forces row-level security.
 - **API keys:** `mf_<id>_<secret>` with a public 16-hex-character id and a 256-bit random secret. Only SHA-256 of the secret is stored, compared in constant time. A slow password hash (bcrypt, argon2) protects low-entropy secrets from offline guessing. 256 random bits cannot be guessed either way, and a slow hash would cost tens of milliseconds on every request. Keys are shown once, listed without secrets, revoked at once (no cache), and rotated by issuing a new key and revoking the old one. Revoking a tenant's last active key is refused with 409, because there is no other way back in. The check locks the tenant's active keys, so two concurrent revokes cannot both pass. Starter keys keep working as legacy keys until revoked; their entropy is unknown, so the README asks to rotate them.
 - **Webhook secrets:** the plaintext is needed to sign deliveries, so a hash is not an option. Options: plaintext behind row-level security (one database dump or backup leaks every secret); encryption in the application (chosen); a key management service (better key custody, an external dependency this project does not have). Secrets are encrypted with AES-256-GCM, a fresh nonce for each, and the tenant and endpoint id as associated data. The key, `WEBHOOK_SECRET_KEY`, lives outside the database. Losing it makes every stored secret unreadable: endpoints are skipped and must be given new secrets.
 - **Logs:** an allow-list of fields per request (found issue 11). Role passwords reach Postgres only as SCRAM verifiers.
-- **Limits:** the owner that runs migrations must be a superuser (see Database migrations). Row-level security protects against a query that forgets its tenant filter, not against SQL injection or compromised API code: the application role sets `app.tenant_id` itself, so code that can run arbitrary SQL as that role can choose any tenant. `WEBHOOK_SECRET_KEY` cannot be rotated yet: that needs a key id per ciphertext and a re-encryption job. API keys do not expire. `/health` needs no key by design. Webhook secret rotation, with two valid secrets for a while, belongs to the webhook delivery work.
+- **Limits:** the owner that runs migrations must be a superuser (see Database migrations). Row-level security protects against a query that forgets its tenant filter, not against SQL injection or compromised API code: the application role sets `app.tenant_id` itself, so code that can run arbitrary SQL as that role can choose any tenant. `WEBHOOK_SECRET_KEY` cannot be rotated yet: that needs a key id per ciphertext and a re-encryption job. API keys do not expire. `/health` needs no key by design. Webhook secrets are rotated per endpoint (task 3.3.6).
+
+### Webhook delivery (task 3.3.6)
+
+- **Outbox and fan-out – options considered:** one status per message (the starter: one failing endpoint holds back or repeats the message for every other, found issue 18); creating deliveries in application code when a message is written (every writer must remember it); a trigger on `outbox` (chosen). A billing document, its `outbox` message and one `webhook_deliveries` row per endpoint of the tenant commit in the same transaction, whoever writes the message. Cost: the fan-out is implicit – reading the billing code does not show it – so the trigger is named in the migration and covered by tests that write the outbox directly. An endpoint added later does not receive older messages.
+- **Claiming – options considered:** `FOR UPDATE` held during the HTTP request (a transaction and a connection open for network time); an advisory lock per delivery (a connection per delivery in flight); one elected dispatcher (no parallelism, and the same duplicate when it stalls); a lease (chosen). One statement claims up to `WEBHOOK_BATCH_SIZE` due deliveries with `FOR UPDATE SKIP LOCKED`, gives each a random token valid for 60 seconds and counts the attempt; the request is sent outside any transaction; the result is written only while the token still matches (found issue 19). Any number of workers claim disjoint deliveries.
+- **At-least-once, not exactly-once:** a receiver can accept a message and the worker die before it records the answer; nothing on the sending side can tell that from a request that never arrived, so the message is sent again after the lease expires. Exactly-once delivery would need the receiver's cooperation, so instead every message carries a stable id – the body's `id` and the header `x-meterflow-webhook-id`, the same on every retry and endpoint – and receivers skip an id they already processed. Without a crash or a stall, a delivery is sent once (below).
+- **Retries:** a non-2xx answer, an answer whose status is not an HTTP status (`invalid_response`), a timeout, a connection or DNS failure, a refused destination or a current secret that cannot be decrypted is a failed attempt. The next attempt waits for exponential backoff with equal jitter: a random time between half and all of 60 × 2^(n−1) seconds, capped at an hour, so the 15 attempts span about 4.5 to 9 hours. The 15th failure makes the delivery `dead`; `POST /v1/webhooks/deliveries/:id/retry` makes it pending again with a fresh budget and clears its last error, which the attempt log keeps. 15 rather than fewer keeps a receiver that is down for a working morning from losing messages; jitter keeps the retries of many deliveries from arriving at a recovering receiver at once. Every attempt is logged in `webhook_attempts` (start by the database clock, duration, status, error code) in the transaction that records its result.
+- **Signature and rotation:** `t=<unix seconds>,v1=<HMAC-SHA256 of "t.body">`, one `v1` per valid secret, signed afresh on every attempt, verified in constant time and only within 5 minutes of the receiver's clock (replay protection). This changes the starter's header – a hex HMAC of the body alone – under the same name: receivers must switch, which the README states rather than keeping an unprotected format alive. Rotation keeps the previous secret valid for 24 hours, so a receiver can switch without missing a delivery; at most two secrets are valid, and rotations of one endpoint run one at a time. A previous secret that cannot be used is left out of the signature, so rotating away from a broken secret takes effect at once.
+- **Destinations (SSRF):** checked twice – when the URL is stored and on every attempt, on the address the socket connects to – and redirects are not followed (found issue 20). Not covered: ports (a public address on any port is allowed) and anything a public host does with the request. In production an egress proxy or network policy that blocks internal networks should sit under these checks.
+- **Worker process:** the API never sends; `node apps/api/dist/worker` does, in two compose replicas. On shutdown it stops claiming and waits for the attempts in flight (compose gives it 60 seconds, more than the longest allowed deadline); anything cut off is sent again after its lease. The worker also closes each month (task 3.3.4).
+- **Limits:** messages and attempts are never deleted (no retention job yet). Endpoints cannot be deleted or disabled, and a tenant may have at most 20, so a tenant that reached 20 cannot replace a wrong endpoint until deleting endpoints exists. A pass sends its batch in parallel and waits for the slowest attempt before it claims again: endpoints that never answer hold every pass for up to `WEBHOOK_TIMEOUT_MS`, so at the defaults a worker then sends about 2 deliveries a second and one tenant's dead receivers slow every tenant's webhooks. Refilling free slots as attempts finish and capping the deliveries in flight per endpoint is the next step for delivery throughput. Deliveries of one endpoint are not ordered: a retried message can arrive after a later one, so receivers order by the data, not by arrival. A worker that stalls longer than the lease minus the deadline (50 seconds) between sending and recording, or dies after the receiver accepted, makes a second send – the receiver's id check absorbs it. `WEBHOOK_SECRET_KEY` itself cannot be rotated (task 3.3.5).
 
 ## Guarantees
 
@@ -191,10 +217,11 @@ is already an index-only scan; its problem is correctness (the index is not uniq
 | Invoice run | all-or-nothing per customer document; a failed run is completed by running it again | one transaction per document; issued customers are answered `already_issued` |
 | Late events | effectively once: after the next run of that month or a later one, every accepted event of an issued month is billed by exactly one issued document of that month – the invoice or one adjustment | the month lock is shared by ingestion and exclusive for documents; the mark is written with the event and removed with the adjustment; voiding bills the month again in full |
 | Subscriptions | never overlap, change only at midnight UTC, and never change for a month that has ended | an exclusion constraint and checks in the database; the API changes only future midnights |
-| Document messages | a webhook message is stored if and only if its document change commits | written to the outbox in the document's transaction; delivery guarantees are added with the webhook work |
+| Document messages | a webhook message, and one delivery per endpoint of its tenant, is stored if and only if its document change commits | written to the outbox in the document's transaction; a trigger creates the deliveries in the same transaction |
+| Webhook delivery | at least once per message and endpoint, up to 15 attempts, then `dead` until a manual retry; every attempt is logged | a delivery is sent again only after a crash, when a worker stalls more than 50 seconds between sending and recording, or when recording the result fails (a database error); receivers skip a repeated `x-meterflow-webhook-id` |
+| Webhook signatures | a request older than 5 minutes, or signed with an expired secret, does not verify | the receiver verifies with `verifyWebhook` and keeps its clock in sync |
 | Reconciliation | a consistent picture of one moment | one read-only `REPEATABLE READ` transaction over the raw events and the issued documents |
 
-Webhook delivery is added with that work.
 
 ## Flow
 
@@ -225,15 +252,26 @@ flowchart TD
   end
   store -.-> r2
   store -.-> a3
-  t2 --> outbox[("outbox")]
+  t2 --> outbox[("outbox → trigger: one delivery per endpoint")]
   t3 --> outbox
-  outbox --> dispatcher["dispatcher: delivery (webhook work)"]
+  outbox --> t4
+  subgraph t4 ["T4: claim, one statement"]
+    c1["due, pending, no valid lease: FOR UPDATE SKIP LOCKED"] --> c2["new lease token, attempts + 1"]
+  end
+  t4 --> http["HTTP POST, signed, under the deadline – no transaction"]
+  http --> t5
+  subgraph t5 ["T5: record, one transaction per attempt"]
+    w1["log the attempt"] --> w2["succeeded, or next attempt after backoff, or dead – only while the token matches"]
+  end
 ```
 
 1. A failure inside T1 stores none of the batch; the producer retries it as is, and events stored before a lost answer come back as `duplicate`.
 2. A failure inside T2 rolls back that customer's document only; customers committed before it stay billed, and running again completes the rest.
 3. A failure inside T3 keeps the mark; the next run creates the adjustment.
 4. An event that has to wait for T2 or T3 commits after it: if that document was issued, the event marks its month and the next run bills it on an adjustment; if it was a draft, the next run rebuilds the draft with it.
+5. A worker that dies after T4 leaves the delivery leased; another worker claims it when the lease expires, 60 seconds after the claim.
+6. A worker that dies after the receiver answered but before T5 loses that answer; the delivery is sent again after the lease, with the same webhook id.
+7. A receiver that keeps failing gets its attempts spread by backoff; after the 15th the delivery is `dead` and waits for a manual retry.
 
 ## Rounding policy
 
@@ -297,6 +335,20 @@ How subscription bounds decide what a month bills (November 2026, 30 days; Start
 ## Found issues
 
 Defects found in the starter code. Each one has a test that failed on the starter code and passes after the fix; the history shows the failing test as its own commit, followed by the fix.
+
+| Category (task 3.2) | Found issues |
+|---|---|
+| Ingestion under retries, concurrency and partly invalid batches | 14, 15 |
+| Tenant boundaries on every access path | 9, 10 |
+| Representing and computing money | 4, 7 |
+| Billing period boundaries and dependence on the environment | 1, 3, 16 |
+| Re-running billing and events that arrive after issuing | 17 |
+| Proration when terms change mid-period | 5 |
+| Webhook delivery: receiver failure, when delivery is recorded, signature check, allowed destinations | 6, 18, 19, 20 |
+| Secrets in logs, API responses and the interface | 11, 12 |
+| Query performance on large data | not yet fixed in this branch |
+| Displaying untrusted data in the interface | not yet fixed in this branch |
+| Tests that pass whatever the behaviour their name claims | 2, 8, 13 |
 
 ### 1. The end of a billing period was billed in two periods
 
@@ -466,29 +518,15 @@ Defects too small for their own entry above:
 
 ## Changed tests
 
-Existing tests changed in this repository, and why:
+Tests of the starter code that were changed, and why:
 
 - `packages/billing-core/test/rating.spec.ts` – prices and quantities are now written as decimal strings and amounts as `bigint` cents, because the billing-core interface changed to those types. Test names and asserted values are unchanged.
-- `apps/api/test/integration/baseline.spec.ts` – usage totals are now decimal strings (`'5'` instead of `5`), for the same interface change.
 - `packages/billing-core/test/rating.spec.ts` – the body of "rounds per-unit charges to whole cents" rates 1.005 units at $1 and 0.3 GB at $0.023 instead of 3 units at $0.50, which needed no rounding (found issue 8).
-- `apps/api/test/integration/baseline.spec.ts` – now applies only the baseline migration, so it keeps checking the starter schema after later migrations change it; its test "runs the starter code unchanged on the migrated schema" is removed because the starter code it ran has since been fixed.
 - `packages/billing-core/test/period.spec.ts` – the `try/catch` around the assertion of "excludes the next period start from the current period" is removed; it made the test pass regardless of the result (found issue 2).
 - `apps/api/test/events.spec.ts` – the mocked database now also answers the customer lookup that ingestion makes before writing (found issue 10); test names and assertions are unchanged.
 - `apps/api/test/events.spec.ts` – the mocked database is now passed as `withTenant(tenantId, fn)` instead of a raw pool, because services no longer reach the pool; test names and assertions are unchanged.
-- `apps/api/test/integration/harness.spec.ts` – "asDb exposes the pool through the Db type" is replaced by a test that the harness's application and worker connections run as their roles, because `asDb` is gone: the API's `Db` no longer exposes a pool.
-- `apps/api/test/integration/webhook-secrets.spec.ts` – "does not return endpoint secrets when listing endpoints" now creates the endpoint with `{ url }` only and checks that the list does not contain the secret the server returned, because a client-chosen secret is now refused.
-- `apps/api/test/integration/money.spec.ts`, `billing-periods.spec.ts` – the services under test get the test database's application-role connection (`db.app`) instead of a wrapped owner pool; assertions are unchanged.
 - `apps/api/test/events.spec.ts` – "is idempotent under concurrent submissions of the same key" moved, under the same name, to `apps/api/test/integration/ingestion-idempotency.spec.ts`, where it runs concurrent requests against Postgres instead of sequential calls against a mock (found issue 13).
 - `apps/api/test/events.spec.ts` – "rejects events with a non-positive quantity" asserts the event's own result (`rejected`, `invalid_quantity`) and that nothing reaches the database, instead of a thrown `BadRequestException`: a batch no longer fails as a whole for one bad event (found issue 15).
-- `apps/api/test/integration/money.spec.ts` – the invalid-quantity cases assert a `rejected` / `invalid_quantity` result instead of a thrown `BadRequestException`, for the same reason.
-- `apps/api/test/integration/money.spec.ts`, `billing-periods.spec.ts` – `EventsService.usage` takes the range as RFC 3339 text instead of `Date` objects (a `Date` cannot carry microseconds), so the tests pass `2026-11-01T00:00:00Z` instead of the equal `Date`; assertions are unchanged.
-- `apps/api/test/integration/migration-0002.spec.ts` – the check that every quantity column is numeric no longer lists the columns exactly, because migration 0009 adds `usage_daily.quantity`; it still requires the two columns 0002 converts and that no quantity column is a float.
-- `apps/api/test/integration/rls.spec.ts` – the lists of tenant tables and service roles now include `meters`, `usage_daily` and `meterflow_aggregates`, which migrations 0008 and 0009 add; the service roles are taken from `SERVICE_ROLES` instead of a second hard-coded list.
-- `apps/api/test/integration/tenant-isolation.spec.ts` – events for another tenant's or a missing customer are answered with HTTP 200 and the event's result `rejected` / `unknown_customer` instead of HTTP 400 for the batch, and a processed batch answers 200 instead of 201 (found issue 15); the assertions that nothing is stored are unchanged.
-- `apps/api/test/integration/rls.spec.ts`, `tenant-isolation.spec.ts` – the invoices they insert directly are drafts instead of `final`, and the line in `rls.spec.ts` names its `kind`: since migration 0011 an invoice is always inserted as a draft (`final` is no longer a status) and a line must say what it is; the assertions are unchanged.
-- `apps/api/test/integration/migration-0003.spec.ts` – "rejects an invoice line of another tenant's invoice" inserts the invoice as a draft and the line with a `kind`, for the same reason; it still expects the foreign-key violation.
-- `apps/api/test/integration/migration-0002.spec.ts` – the invoice it stores before migrating has the status `final`, the only status the starter wrote, instead of `open`; migration 0011 refuses statuses the starter never used, and this test migrates to the latest version.
-- `apps/api/test/integration/rls.spec.ts` – the list of tenant tables includes `late_periods`, which migration 0013 adds; the checks are unchanged.
 
 ## Checks
 
