@@ -39,7 +39,7 @@ Schema changes are numbered SQL files in `apps/api/migrations`, applied in order
 
 | Method | Path | Purpose |
 |---|---|---|
-| POST | `/v1/events` | `{ events: [{ idempotencyKey, customerId, meter, quantity, occurredAt }] }`; `quantity` is a decimal string with at most 14 integer and 6 fractional digits (`"1.5"`, stored exactly as written) or a JSON number with at most 15 significant digits; send strings when exactness matters, because a JSON number is turned into a double while the request is parsed, before the server sees it (`1.00000000000000001` arrives as `1`). `occurredAt` is an RFC 3339 date-time with an explicit offset (`2026-11-30T23:30:00Z`); without one the event is rejected. An event is accepted only if it can be billed: its customer belongs to the tenant, has a subscription active at `occurredAt` and that subscription's plan prices the meter; `occurredAt` may be at most 5 minutes in the future (database clock) and may be any time in the past. The batch is applied in one transaction; the answer (200) has one result per event in input order – `accepted`, `duplicate` (the key is already stored with an equal event), `conflict` (the key is already stored with a different event, which is kept), or `rejected` with a `reason` – and the counters `accepted`, `duplicates`, `conflicts`, `rejected`. At most 1000 events and 1 MB per request (400 and 413 otherwise, nothing processed) |
+| POST | `/v1/events` | `{ events: [{ idempotencyKey, customerId, meter, quantity, occurredAt }] }`; `quantity` is a decimal string with at most 14 integer and 6 fractional digits (`"1.5"`, stored exactly as written) or a JSON number with at most 15 significant digits; send strings when exactness matters, because a JSON number is turned into a double while the request is parsed, before the server sees it (`1.00000000000000001` arrives as `1`). `occurredAt` is an RFC 3339 date-time with an explicit offset (`2026-11-30T23:30:00Z`); without one the event is rejected. An event is accepted only if it can be billed: its customer belongs to the tenant, has a subscription active at `occurredAt` and that subscription's plan prices the meter; `occurredAt` may be at most 5 minutes in the future (database clock) and may be any time in the past. The batch is applied in one transaction; the answer (200) has one result per event in input order – `accepted`, `duplicate` (the key is already stored with an equal event), `conflict` (the key is already stored with a different event, which is kept), or `rejected` with a `reason` – and the counters `accepted`, `duplicates`, `conflicts`, `rejected`. At most 1000 events and 1 MB per request (400 and 413 otherwise, nothing processed); every other route keeps a 100 kB body limit |
 | GET | `/v1/customers`, POST `/v1/customers` | customers |
 | GET | `/v1/customers/:id` | one customer (`id`, `name`) |
 | GET | `/v1/customers/:id/usage?from&to` | usage totals per meter in `[from, to)`, as decimal strings (`{ "api_calls": "1500" }`); `from` and `to` are RFC 3339 instants with an offset and `from < to`, otherwise 400. Whole UTC days are read from the daily aggregates, the partial days at either end from the events |
@@ -54,6 +54,23 @@ Schema changes are numbered SQL files in `apps/api/migrations`, applied in order
 A resource of another tenant is answered exactly like one that does not exist: `404` with the same body, also for malformed ids.
 
 Each tenant has two rate limits, per API instance: events per second on `POST /v1/events` (`INGEST_RATE_PER_SECOND`, burst `INGEST_BURST`, defaults 2000 and 10000) and requests per second on every `/v1` route (`TENANT_RATE_PER_SECOND`, burst `TENANT_BURST`, defaults 50 and 100). Over a limit the request is refused with `429` and a `Retry-After` header, and nothing is processed. With several API instances the effective limits multiply by their number.
+
+Reasons an event is rejected (the result also carries a readable `message`):
+
+| `reason` | The event |
+|---|---|
+| `invalid_event` | is not a JSON object |
+| `invalid_idempotency_key` | has no `idempotencyKey` of 1 to 128 characters (NUL not allowed) |
+| `invalid_customer_id` | has a `customerId` that is not a UUID |
+| `invalid_meter` | has no `meter` of 1 to 64 characters |
+| `invalid_quantity` | has a `quantity` that is not positive or does not fit the limits above |
+| `invalid_occurred_at` | has an `occurredAt` that is not an RFC 3339 date-time with an offset |
+| `unknown_customer` | names a customer the tenant does not have |
+| `occurred_at_in_future` | happened more than 5 minutes after the database clock |
+| `no_active_subscription` | happened when the customer had no active subscription |
+| `meter_not_in_plan` | records a meter the plan of that subscription does not price |
+
+A key that is already stored is not checked again: the event is compared with the stored one and answered `duplicate` or `conflict`, even if its plan or subscription has changed since. For a new key the checks run in this order and the first that fails decides the reason. A rejected event is not stored, so it can be sent again, corrected, under the same key.
 
 Webhook deliveries carry `x-meterflow-signature`: hex HMAC-SHA256 of the raw body. `billing-core` also provides the timestamped scheme the dispatcher is moving to: `signWebhook` produces `t=<unix seconds>,v1=<HMAC of "t.body">` with one `v1` per active secret (for rotation), and `verifyWebhook` accepts it only within 5 minutes of the receiver's clock (replay protection), comparing in constant time.
 
@@ -95,6 +112,17 @@ is already an index-only scan; its problem is correctness (the index is not uniq
 
 ## Decisions
 
+### Event ingestion (task 3.3.1)
+
+- **Options considered for "every event counts exactly once":** check-then-insert (the starter; concurrent requests all pass the check, found issue 14); a transaction at `SERIALIZABLE` with retries; an advisory lock per key; a unique constraint with `INSERT … ON CONFLICT DO NOTHING`.
+- **Chosen:** `UNIQUE (tenant_id, idempotency_key)` and `ON CONFLICT DO NOTHING`. The database decides, whatever the code or the number of API instances: of any number of racing inserts of one key exactly one stores the row, the others wait for it to commit and store nothing. An advisory lock protects only writers that take it; `SERIALIZABLE` turns races into errors the client has to retry. Whether a repeated key is a retry or a different event is decided in SQL against the stored row (numbers and instants compared as values, not as text): an equal event is a `duplicate`, a different one a `conflict`, and the stored event is kept in both cases. A response lost after the commit is therefore harmless: the retry gets `duplicate`.
+- **Batches:** options were all-or-nothing, a transaction per event (the starter, found issue 15) and partial acceptance in one transaction. Chosen: partial acceptance. Every event gets its own result in input order; the accepted ones are inserted by one statement in one transaction, so a failure (a lost connection, a crash) stores none of them and the whole batch can be retried. All-or-nothing would let one bad event block a producer's whole stream, and some reasons (no subscription yet) are not the producer's to fix. Events are inserted in key order, so concurrent batches that share keys lock them in the same order and cannot deadlock.
+- **Which events are accepted:** only events that can be billed – a known customer, a subscription active at `occurredAt`, a meter its plan prices, and `occurredAt` at most 5 minutes ahead of the database clock (clock skew of producers). An event that no invoice can ever contain would otherwise sit in the table unnoticed while the producer believes it was counted. The checks are one SQL statement in the insert transaction, against the database clock, and a meter catalog with a foreign key makes an unknown meter impossible to store. They apply only to keys not stored yet: a retry of a stored event is always answered against the stored event, so a later change of plan or subscription cannot make a stored event look rejected.
+- **Late and out-of-order events:** any past `occurredAt` is accepted, in any order. The event is counted in the UTC day and month it happened in, not the one it arrived in, and usage queries see it as soon as it commits. An event that arrives after its month was invoiced is accepted the same way; turning it into an adjustment of that invoice belongs to the invoice lifecycle work.
+- **Aggregates – options considered:** summing raw events on every query (the starter; cost grows with the number of events); a background rollup job (lags behind, and must itself be idempotent or a crash counts a batch twice); an upsert in application code (any other writer – the seeds, a migration, a future endpoint – leaves the aggregates stale); a trigger in the database.
+- **Chosen:** a statement-level trigger on `usage_events` adds every inserted event to `usage_daily` (one row per tenant, customer, meter and UTC day) in the inserting transaction, so events and aggregates commit or roll back together and no code path can skip it. The trigger reads the statement's transition table – only the rows actually inserted, so duplicates are not counted – and upserts one row per day in primary key order (without that order the concurrent test deadlocks). It runs as `meterflow_aggregates`, the only role that can write the aggregates. A usage query reads whole UTC days from the aggregates and only the partial days at either end from raw events; a property test checks it against raw sums for random events and ranges, including midnights, microseconds next to them and offsets. The day bounds depend only on the query parameters, so Postgres computes them while planning and skips an empty edge: a month, midnight to midnight, reads only aggregates. On the 5-million-event bench data a customer's month takes under 1 ms instead of about 165 ms for the raw sum (warm cache); a range with partial days still scans the events for those edges, as fast as the raw sum was, until the events get an index by customer and time (scale work). The trigger's cost on writes: the bench seed, 5 million events in one statement, takes about 84 s with it and 76 s without it.
+- **Limits:** idempotency keys never expire, so the table of keys grows with the events; a retention window would make a retry after it count again. Rate limits are kept per API instance; a shared limit needs a shared store. Events for one customer, meter and day update one aggregate row, so concurrent batches for it queue on that row's lock for the rest of their transactions; the load test will show whether that matters. If `usage_events` is partitioned by time later, the unique key must include the partition key, which changes what "the same key" means; the scale work has to settle that first. Migrations `0007`–`0009` lock `usage_events` while they build the unique index, the foreign key and the aggregates; on the 5-million-event bench data they took about 22 s, 3 s and 5 s. On a large live table the index would be built `CONCURRENTLY` first and attached with `ADD CONSTRAINT … USING INDEX`. A JSON number quantity is parsed as a double before the server sees it (see task 3.3.2).
+
 ### Exact rating (task 3.3.2)
 
 - **Options considered for arithmetic:** JavaScript numbers with careful rounding; a decimal library (`decimal.js`, `big.js`); integers scaled to a fixed number of decimals; arbitrary-scale decimals on `BigInt`.
@@ -124,6 +152,18 @@ is already an index-only scan; its problem is correctness (the index is not uniq
 - **Webhook secrets:** the plaintext is needed to sign deliveries, so a hash is not an option. Options: plaintext behind row-level security (one database dump or backup leaks every secret); encryption in the application (chosen); a key management service (better key custody, an external dependency this project does not have). Secrets are encrypted with AES-256-GCM, a fresh nonce for each, and the tenant and endpoint id as associated data. The key, `WEBHOOK_SECRET_KEY`, lives outside the database. Losing it makes every stored secret unreadable: endpoints are skipped and must be given new secrets.
 - **Logs:** an allow-list of fields per request (found issue 11). Role passwords reach Postgres only as SCRAM verifiers.
 - **Limits:** the owner that runs migrations must be a superuser (see Database migrations). Row-level security protects against a query that forgets its tenant filter, not against SQL injection or compromised API code: the application role sets `app.tenant_id` itself, so code that can run arbitrary SQL as that role can choose any tenant. `WEBHOOK_SECRET_KEY` cannot be rotated yet: that needs a key id per ciphertext and a re-encryption job. API keys do not expire. `/health` needs no key by design. Webhook secret rotation, with two valid secrets for a while, belongs to the webhook delivery work. The invoice run still writes statement by statement, one transaction each, as the starter did; making it atomic belongs to the invoice lifecycle work.
+
+## Guarantees
+
+| Area | Guarantee | Conditions |
+|---|---|---|
+| Event ingestion | effectively once per tenant and idempotency key | the client retries with the same key until it gets an answer; a lost answer after the commit is answered `duplicate` on retry; enforced by a unique constraint |
+| Batches | every event has its own result; the accepted events of a batch are stored together or not at all | an HTTP 500 means nothing was stored and the batch can be retried as is |
+| Daily aggregates | always equal to the sum of the stored events | maintained by a trigger in the inserting transaction; the API cannot write them; events are never updated or deleted |
+| Usage queries | exact decimal sums over `[from, to)` | one statement, so aggregates and raw events are read from one snapshot |
+| Rating | deterministic and exact | a pure function of the plan and the quantities, exact decimal arithmetic, one rounding per line |
+
+Invoicing and webhook delivery are added with that work.
 
 ## Rounding policy
 
@@ -306,6 +346,12 @@ Defects found in the starter code. Each one has a test that failed on the starte
 - **Fix:** `occurredAt` must be an RFC 3339 date-time with an explicit offset (`Z` or `±hh:mm`), checked by `isInstant` in `apps/api/src/instant.ts` without `Date.parse`: real calendar dates only (no 30 February), no leap seconds, at most six fractional digits (Postgres keeps microseconds; more are refused, not rounded), years 0001–9999 and offsets within ±14:00, so every accepted value is stored by Postgres exactly and nothing a client sends can fail the batch's statement. Anything else is the event's own result `rejected` / `invalid_occurred_at`. The client's text is passed to Postgres unchanged, so the offset it carries decides the instant.
 - **Alternatives considered:** reading a naive timestamp as UTC (silently guesses what the producer meant – a producer sending local time would be billed hours off without any signal); pinning the database session to UTC (fixes this server but still guesses the producer's meaning, and the next configuration mistake brings the problem back).
 
+## Minor fixes
+
+Defects too small for their own entry above:
+
+- `GET /v1/customers/:id/usage` without `from`/`to`, or with values JavaScript could not parse, answered 500, and `POST /v1/invoices/run` with a month such as `2026-13` passed the format check and failed with 500. Both now answer 400 (`apps/api/test/integration/usage-query.spec.ts`).
+
 ## Changed tests
 
 Existing tests changed in this repository, and why:
@@ -325,6 +371,7 @@ Existing tests changed in this repository, and why:
 - `apps/api/test/integration/money.spec.ts` – the invalid-quantity cases assert a `rejected` / `invalid_quantity` result instead of a thrown `BadRequestException`, for the same reason.
 - `apps/api/test/integration/money.spec.ts`, `billing-periods.spec.ts` – `EventsService.usage` takes the range as RFC 3339 text instead of `Date` objects (a `Date` cannot carry microseconds), so the tests pass `2026-11-01T00:00:00Z` instead of the equal `Date`; assertions are unchanged.
 - `apps/api/test/integration/migration-0002.spec.ts` – the check that every quantity column is numeric no longer lists the columns exactly, because migration 0009 adds `usage_daily.quantity`; it still requires the two columns 0002 converts and that no quantity column is a float.
+- `apps/api/test/integration/rls.spec.ts` – the lists of tenant tables and service roles now include `meters`, `usage_daily` and `meterflow_aggregates`, which migrations 0008 and 0009 add; the service roles are taken from `SERVICE_ROLES` instead of a second hard-coded list.
 - `apps/api/test/integration/tenant-isolation.spec.ts` – events for another tenant's or a missing customer are answered with HTTP 200 and the event's result `rejected` / `unknown_customer` instead of HTTP 400 for the batch, and a processed batch answers 200 instead of 201 (found issue 15); the assertions that nothing is stored are unchanged.
 
 ## Checks
