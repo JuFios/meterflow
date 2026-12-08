@@ -51,7 +51,7 @@ JOIN bench_customers c ON c.idx = g.i % (SELECT count(*) FROM bench_customers);
 COMMIT;
 
 -- PARALLEL 0: the container's default 64MB /dev/shm is too small for parallel vacuum workers.
-VACUUM (ANALYZE, PARALLEL 0) usage_events, customers, subscriptions;
+VACUUM (ANALYZE, PARALLEL 0) usage_events, usage_daily, customers, subscriptions;
 
 SELECT (SELECT count(*) FROM usage_events) AS events,
        (SELECT count(*) FROM customers WHERE tenant_id = '00000000-0000-4000-8000-00000000a000') AS acme_customers,

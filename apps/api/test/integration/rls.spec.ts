@@ -1,6 +1,7 @@
 import { Client } from 'pg';
 import { parseApiKey } from '../../src/api-key';
 import { DEMO, DEMO_KEYS, seedDemo } from '../../src/seed';
+import { SERVICE_ROLES } from '../../src/migrations/roles';
 import { sealSecret, webhookSecretAad } from '../../src/secret-box';
 import { TEST_WEBHOOK_KEY } from './support/keys';
 import { TestDatabase, createTestDatabase, roleUrl } from './support/test-db';
@@ -12,6 +13,7 @@ const TENANT_TABLES = [
   'subscriptions',
   'usage_events',
   'meters',
+  'usage_daily',
   'invoices',
   'invoice_lines',
   'webhook_endpoints',
@@ -131,14 +133,15 @@ describe('roles and row-level security', () => {
 
   it('no service role is a superuser or bypasses row-level security', async () => {
     const { rows } = await db.pool.query<{ rolname: string; rolsuper: boolean; rolbypassrls: boolean }>(
-      `SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname IN ('meterflow_app', 'meterflow_worker', 'meterflow_auth')`,
+      `SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = ANY($1)`,
+      [[...SERVICE_ROLES]],
     );
-    expect(rows.map((r) => r.rolname).sort()).toEqual(['meterflow_app', 'meterflow_auth', 'meterflow_worker']);
+    expect(rows.map((r) => r.rolname).sort()).toEqual([...SERVICE_ROLES].sort());
     for (const r of rows) expect([r.rolname, r.rolsuper, r.rolbypassrls]).toEqual([r.rolname, false, false]);
   });
 
   it("in one tenant's transaction, unfiltered SQL sees no other tenant's rows", async () => {
-    const tables = ['customers', 'plans', 'subscriptions', 'usage_events', 'invoices', 'invoice_lines', 'webhook_endpoints', 'api_keys'];
+    const tables = ['customers', 'plans', 'subscriptions', 'usage_events', 'usage_daily', 'invoices', 'invoice_lines', 'webhook_endpoints', 'api_keys'];
     for (const tenant of [DEMO.acme, DEMO.globex]) {
       await inTenant(app, tenant, async () => {
         for (const table of tables) {
@@ -182,6 +185,29 @@ describe('roles and row-level security', () => {
     });
     await inTenant(app, DEMO.acme, async () => {
       await expect(app.query('DELETE FROM usage_events')).rejects.toMatchObject({ code: '42501' });
+    });
+  });
+
+  it('the application role can read aggregates but cannot write them', async () => {
+    await inTenant(app, DEMO.acme, async () => {
+      const { rows } = await app.query<{ tenant_id: string }>('SELECT tenant_id FROM usage_daily');
+      expect(rows.length).toBeGreaterThan(0);
+      expect(rows.every((r) => r.tenant_id === DEMO.acme)).toBe(true);
+    });
+    await inTenant(app, DEMO.acme, async () => {
+      await expect(app.query('UPDATE usage_daily SET quantity = quantity + 1')).rejects.toMatchObject({ code: '42501' });
+    });
+    await inTenant(app, DEMO.acme, async () => {
+      await expect(
+        app.query(
+          `INSERT INTO usage_daily (tenant_id, customer_id, meter, day, quantity, event_count)
+           VALUES ($1, $2, 'api_calls', '2026-01-01', 1, 1)`,
+          [DEMO.acme, DEMO.acmeCustomer],
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+    });
+    await inTenant(app, DEMO.acme, async () => {
+      await expect(app.query('SELECT usage_daily_add()')).rejects.toMatchObject({ code: '42501' });
     });
   });
 

@@ -4,7 +4,8 @@ import type { Client, Pool, PoolClient } from 'pg';
 export const APP_ROLE = 'meterflow_app';
 export const WORKER_ROLE = 'meterflow_worker';
 export const AUTH_ROLE = 'meterflow_auth';
-export const SERVICE_ROLES = [APP_ROLE, WORKER_ROLE, AUTH_ROLE] as const;
+export const AGGREGATES_ROLE = 'meterflow_aggregates';
+export const SERVICE_ROLES = [APP_ROLE, WORKER_ROLE, AUTH_ROLE, AGGREGATES_ROLE] as const;
 
 const ROLE_NAME_PATTERN = /^[a-z_][a-z0-9_]{0,62}$/;
 const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
