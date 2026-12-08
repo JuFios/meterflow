@@ -49,24 +49,18 @@ export class EventsService {
     for (let i = 0; i < raw.length; i++) {
       const e = validate(raw[i] as Partial<UsageEvent>, i);
       if (!knownIds.has(e.customerId.toLowerCase())) throw new BadRequestException(`events[${i}]: unknown customer`);
-      const existing = await this.db.withTenant(tenantId, (q) =>
-        q.query(`SELECT 1 FROM usage_events WHERE tenant_id = $1 AND idempotency_key = $2`, [
-          tenantId,
-          e.idempotencyKey,
-        ]),
-      );
-      if (existing.rowCount) {
-        duplicates++;
-        continue;
-      }
-      await this.db.withTenant(tenantId, (q) =>
+      // The unique constraint on (tenant_id, idempotency_key) decides: of any number of racing inserts of one
+      // key exactly one stores a row; the others wait for it to commit and then insert nothing.
+      const inserted = await this.db.withTenant(tenantId, (q) =>
         q.query(
           `INSERT INTO usage_events (tenant_id, idempotency_key, customer_id, meter, quantity, occurred_at)
-           VALUES ($1, $2, $3, $4, $5, $6)`,
+           VALUES ($1, $2, $3, $4, $5, $6)
+           ON CONFLICT (tenant_id, idempotency_key) DO NOTHING`,
           [tenantId, e.idempotencyKey, e.customerId, e.meter, String(e.quantity), e.occurredAt],
         ),
       );
-      accepted++;
+      if (inserted.rowCount === 1) accepted++;
+      else duplicates++;
     }
     return { accepted, duplicates };
   }
