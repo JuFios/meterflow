@@ -11,6 +11,7 @@ const TENANT_TABLES = [
   'plans',
   'subscriptions',
   'usage_events',
+  'meters',
   'invoices',
   'invoice_lines',
   'webhook_endpoints',

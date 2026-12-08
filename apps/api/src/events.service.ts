@@ -1,7 +1,29 @@
 import { Injectable } from '@nestjs/common';
 import type { DecimalString } from '@meterflow/billing-core';
 import { Db, Queryable } from './db';
-import { EventResult, IngestResult, ValidEvent, isValidIdempotencyKey, validateEvent } from './event-validation';
+import {
+  EventResult,
+  IngestResult,
+  RejectReason,
+  ValidEvent,
+  isValidIdempotencyKey,
+  validateEvent,
+} from './event-validation';
+
+// Clock skew between event producers and the database.
+const FUTURE_TOLERANCE_MINUTES = 5;
+
+type BillingReason = Extract<
+  RejectReason,
+  'unknown_customer' | 'occurred_at_in_future' | 'no_active_subscription' | 'meter_not_in_plan'
+>;
+
+const REJECT_MESSAGES: Record<BillingReason, string> = {
+  unknown_customer: 'unknown customer',
+  occurred_at_in_future: `occurredAt is more than ${FUTURE_TOLERANCE_MINUTES} minutes in the future`,
+  no_active_subscription: 'the customer has no subscription active at occurredAt',
+  meter_not_in_plan: "the meter is not in the plan of the customer's subscription at occurredAt",
+};
 
 @Injectable()
 export class EventsService {
@@ -26,26 +48,22 @@ export class EventsService {
 
     if (valid.length > 0) {
       await this.db.withTenant(tenantId, async (q) => {
-        const customerIds = [...new Set(valid.map((v) => v.event.customerId))];
-        const known = await q.query<{ id: string }>(
-          `SELECT id FROM customers WHERE tenant_id = $1 AND id = ANY($2::uuid[])`,
-          [tenantId, customerIds],
-        );
-        const knownIds = new Set(known.rows.map((r) => r.id.toLowerCase()));
+        const reasons = await this.classify(q, tenantId, valid.map((v) => v.event));
 
         // The first occurrence of a key in the batch is the one to insert; later ones are compared with what is
         // stored for the key once the insert has run.
         const candidates: { index: number; event: ValidEvent }[] = [];
         const repeats: { index: number; event: ValidEvent }[] = [];
         const claimed = new Set<string>();
-        for (const v of valid) {
-          if (!knownIds.has(v.event.customerId)) {
+        for (const [n, v] of valid.entries()) {
+          const reason = reasons[n];
+          if (reason) {
             results[v.index] = {
               index: v.index,
               idempotencyKey: v.event.idempotencyKey,
               status: 'rejected',
-              reason: 'unknown_customer',
-              message: 'unknown customer',
+              reason: reason.reason,
+              message: reason.message,
             };
           } else if (claimed.has(v.event.idempotencyKey)) {
             repeats.push(v);
@@ -109,6 +127,59 @@ export class EventsService {
       rejected: count('rejected'),
       results: final,
     };
+  }
+
+  /**
+   * For each event, the first reason it cannot be billed, or null when it can: unknown customer, an occurredAt more
+   * than the tolerance ahead of the database clock (one clock for all API instances), no subscription active at
+   * occurredAt (half-open), or a meter that is not in the plan of such a subscription.
+   *
+   * The subscriptions schema changes with the invoice lifecycle work, and this query moves with it.
+   */
+  private async classify(
+    q: Queryable,
+    tenantId: string,
+    events: ValidEvent[],
+  ): Promise<({ reason: BillingReason; message: string } | null)[]> {
+    const { rows } = await q.query<{ ord: string; reason: BillingReason | null }>(
+      `SELECT i.ord,
+              CASE
+                -- A stored key is answered duplicate or conflict against the stored event, even if the plan or
+                -- subscription has changed since, so a retry never reports a stored event as not stored.
+                WHEN EXISTS (SELECT 1 FROM usage_events e WHERE e.tenant_id = $1 AND e.idempotency_key = i.k) THEN NULL
+                WHEN c.id IS NULL THEN 'unknown_customer'
+                WHEN i.t::timestamptz > now() + make_interval(mins => $5::int) THEN 'occurred_at_in_future'
+                WHEN NOT EXISTS (
+                  SELECT 1 FROM subscriptions s
+                   WHERE s.tenant_id = $1 AND s.customer_id = i.c
+                     AND s.started_at <= i.t::timestamptz AND (s.ended_at IS NULL OR i.t::timestamptz < s.ended_at)
+                ) THEN 'no_active_subscription'
+                WHEN NOT EXISTS (SELECT 1 FROM meters mt WHERE mt.tenant_id = $1 AND mt.key = i.m)
+                  OR NOT EXISTS (
+                    SELECT 1 FROM subscriptions s
+                      JOIN plans p ON p.tenant_id = s.tenant_id AND p.id = s.plan_id
+                     WHERE s.tenant_id = $1 AND s.customer_id = i.c
+                       AND s.started_at <= i.t::timestamptz AND (s.ended_at IS NULL OR i.t::timestamptz < s.ended_at)
+                       AND p.definition -> 'meters' ? i.m
+                  ) THEN 'meter_not_in_plan'
+              END AS reason
+         FROM unnest($2::uuid[], $3::text[], $4::text[], $6::text[]) WITH ORDINALITY AS i (c, m, t, k, ord)
+         LEFT JOIN customers c ON c.tenant_id = $1 AND c.id = i.c`,
+      [
+        tenantId,
+        events.map((e) => e.customerId),
+        events.map((e) => e.meter),
+        events.map((e) => e.occurredAt),
+        FUTURE_TOLERANCE_MINUTES,
+        events.map((e) => e.idempotencyKey),
+      ],
+    );
+    const byOrd = new Map(rows.map((r) => [Number(r.ord), r.reason]));
+    return events.map((_, i) => {
+      const reason = byOrd.get(i + 1);
+      if (reason === undefined) throw new Error('an event was not classified');
+      return reason ? { reason, message: REJECT_MESSAGES[reason] } : null;
+    });
   }
 
   /**

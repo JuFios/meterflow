@@ -107,6 +107,8 @@ function nonEmptyString(value: unknown, path: string): string {
   return value;
 }
 
+const MAX_METER_KEY_LENGTH = 64;
+
 /** Checks an untrusted plan definition (e.g. jsonb from the database) and returns it typed. Throws PlanDefinitionError. */
 export function parsePlan(input: unknown): Plan {
   if (!isObject(input)) throw new PlanDefinitionError('plan', 'must be an object');
@@ -120,6 +122,10 @@ export function parsePlan(input: unknown): Plan {
   const meters: Record<string, MeterRule> = {};
   for (const [meter, rule] of Object.entries(input.meters)) {
     const path = `meters.${meter}`;
+    // The same limit as the meter catalog and usage events, which store the key.
+    if (meter.length < 1 || meter.length > MAX_METER_KEY_LENGTH) {
+      throw new PlanDefinitionError(path, `meter key must be 1 to ${MAX_METER_KEY_LENGTH} characters`);
+    }
     if (!isObject(rule)) throw new PlanDefinitionError(path, 'must be an object');
     validateMeterRule(rule as unknown as MeterRule, path);
     meters[meter] = rule as unknown as MeterRule;

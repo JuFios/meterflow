@@ -98,6 +98,22 @@ describe('ingestion idempotency', () => {
     expect(retry).toMatchObject({ accepted: 0, duplicates: 3, conflicts: 0, rejected: 0 });
   });
 
+  // A stored event stays stored: its retry must say so even if it would no longer be accepted as a new event.
+  it('answers a retry of a stored event as duplicate after its plan or subscription changed', async () => {
+    await send([event('kept-1'), event('kept-2')]);
+    await db.pool.query(
+      `UPDATE plans SET definition = definition #- '{meters,api_calls}' WHERE tenant_id = $1`,
+      [DEMO.acme],
+    );
+    expect(await send([event('kept-1')])).toMatchObject({ duplicates: 1, rejected: 0 });
+
+    await db.pool.query(`UPDATE subscriptions SET ended_at = '2026-11-01T00:00:00Z' WHERE tenant_id = $1`, [DEMO.acme]);
+    const body = await send([event('kept-2'), { ...event('kept-1'), quantity: 6 }, event('new-1')]);
+
+    expect(body.results.map((r: { status: string }) => r.status)).toEqual(['duplicate', 'conflict', 'rejected']);
+    expect(body.results[2]).toMatchObject({ reason: 'no_active_subscription' });
+  });
+
   it('accepts exactly one of concurrent submissions with different payloads', async () => {
     const responses = await Promise.all(
       Array.from({ length: 20 }, (_, i) =>
