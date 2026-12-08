@@ -78,16 +78,17 @@ describe('invoice runs', () => {
     await ingest('after-run', '50000', '2026-11-11T00:00:00Z');
     await run('2026-11');
 
-    // Over every document of the period, whatever kind: the base fee once, and never more calls than were sent.
+    // Over every document of the period, whatever kind: the base fee once, and every call sent billed exactly once.
     const { rows } = await db.pool.query<{ base_fees: number; billed_calls: string }>(
       `SELECT count(*) FILTER (WHERE l.description LIKE '% base fee')::int AS base_fees,
-              coalesce(trim_scale(sum(l.quantity) FILTER (WHERE l.description = 'Usage: api_calls')), 0)::text AS billed_calls
+              coalesce(trim_scale(sum(l.quantity) FILTER (WHERE l.kind IN ('usage', 'adjustment')
+                                                            AND l.meter = 'api_calls')), 0)::text AS billed_calls
          FROM invoice_lines l JOIN invoices i ON i.tenant_id = l.tenant_id AND i.id = l.invoice_id
         WHERE i.tenant_id = $1 AND i.customer_id = $2 AND i.period_start = $3`,
       [DEMO.acme, DEMO.acmeCustomer, NOVEMBER],
     );
     expect(rows[0].base_fees).toBe(1);
-    expect(BigInt(rows[0].billed_calls)).toBeLessThanOrEqual(200000n);
+    expect(rows[0].billed_calls).toBe('200000');
   });
 
   it('refuses a second invoice for the same customer and month in the database', async () => {

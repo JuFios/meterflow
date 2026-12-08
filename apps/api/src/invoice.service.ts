@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { monthPeriod, parsePlan, ratePeriod } from '@meterflow/billing-core';
-import type { Segment } from '@meterflow/billing-core';
-import { Db } from './db';
+import { adjustmentLines, monthPeriod, parsePlan, ratePeriod } from '@meterflow/billing-core';
+import type { BilledLine, Period, RatedDocument, Segment } from '@meterflow/billing-core';
+import { Db, Queryable } from './db';
 import { EventsService } from './events.service';
 import { lockPeriodExclusive } from './period-lock';
 
@@ -29,6 +29,10 @@ export class InvoiceService {
    * is never touched again. Whether the month has ended is decided by the database clock.
    * Each customer is one transaction: a failure leaves the customers already committed as they are, and running
    * again completes the rest. The database enforces the lifecycle, so no code path can rewrite an issued invoice.
+   * After the customers, the run turns every late-usage mark of an ended month (this month or an earlier one) into
+   * an adjustment document: a separate issued invoice that carries, per usage line, the difference between what the
+   * period's usage costs now and what was already billed. Each mark is its own transaction, and a mark is removed
+   * by the transaction that handles it, so parallel runs create one adjustment per mark.
    */
   async run(tenantId: string, month: string): Promise<RunResult> {
     const period = monthPeriod(month);
@@ -65,39 +69,18 @@ export class InvoiceService {
     for (const customerId of customers) {
       const result = await this.db.withTenant(tenantId, async (q) => {
         await lockPeriodExclusive(q, tenantId, start);
-        const history = await q.query<{ started_at: Date; ended_at: Date | null; definition: unknown }>(
-          `SELECT s.started_at, s.ended_at, p.definition
-             FROM subscriptions s JOIN plans p ON p.tenant_id = s.tenant_id AND p.id = s.plan_id
-            WHERE s.tenant_id = $1 AND s.customer_id = $2 AND s.started_at < $4
-              AND (s.ended_at IS NULL OR s.ended_at > $3)
-            ORDER BY s.started_at`,
-          [tenantId, customerId, start, end],
-        );
-        const segments: Segment[] = [];
-        for (const row of history.rows) {
-          const segStart = new Date(Math.max(row.started_at.getTime(), period.start.getTime()));
-          const segEnd = new Date(Math.min((row.ended_at ?? period.end).getTime(), period.end.getTime()));
-          const usage = await this.events.usageIn(
-            q,
-            tenantId,
-            customerId,
-            segStart.toISOString(),
-            segEnd.toISOString(),
-          );
-          segments.push({ plan: parsePlan(row.definition), start: segStart, end: segEnd, usage });
-        }
-        // Usage of meters a segment's plan does not price is not billed; reconciliation reports it.
-        const rated = ratePeriod(period, segments);
+        const rated = await this.rateCustomerPeriod(q, tenantId, customerId, period);
         await q.query(
           `INSERT INTO invoices (tenant_id, customer_id, period_start, period_end, total_cents, status)
            VALUES ($1, $2, $3, $4, 0, 'draft')
-           ON CONFLICT (tenant_id, customer_id, period_start) WHERE status <> 'void' DO NOTHING`,
+           ON CONFLICT (tenant_id, customer_id, period_start) WHERE kind = 'regular' AND status <> 'void' DO NOTHING`,
           [tenantId, customerId, period.start, period.end],
         );
         // The row lock serialises runs of the same customer and month and keeps a concurrent void out.
         const current = await q.query<{ id: string; status: DocumentStatus }>(
           `SELECT id, status FROM invoices
-            WHERE tenant_id = $1 AND customer_id = $2 AND period_start = $3 AND status <> 'void' FOR UPDATE`,
+            WHERE tenant_id = $1 AND customer_id = $2 AND period_start = $3 AND kind = 'regular' AND status <> 'void'
+            FOR UPDATE`,
           [tenantId, customerId, period.start],
         );
         // Voided between the insert and the lock by a concurrent request; the next run bills the period again.
@@ -153,7 +136,150 @@ export class InvoiceService {
       });
       results.push(result);
     }
-    return { month, invoiceIds: results.map((r) => r.invoiceId), adjustmentIds: [], results };
+    const adjustmentIds = await this.adjustLatePeriods(tenantId, start);
+    return { month, invoiceIds: results.map((r) => r.invoiceId), adjustmentIds, results };
+  }
+
+  /** Re-reads the customer's subscription history of the period, clips it, reads the usage and rates it. */
+  private async rateCustomerPeriod(
+    q: Queryable,
+    tenantId: string,
+    customerId: string,
+    period: Period,
+  ): Promise<RatedDocument> {
+    const start = period.start.toISOString();
+    const end = period.end.toISOString();
+    const history = await q.query<{ started_at: Date; ended_at: Date | null; definition: unknown }>(
+      `SELECT s.started_at, s.ended_at, p.definition
+         FROM subscriptions s JOIN plans p ON p.tenant_id = s.tenant_id AND p.id = s.plan_id
+        WHERE s.tenant_id = $1 AND s.customer_id = $2 AND s.started_at < $4
+          AND (s.ended_at IS NULL OR s.ended_at > $3)
+        ORDER BY s.started_at`,
+      [tenantId, customerId, start, end],
+    );
+    const segments: Segment[] = [];
+    for (const row of history.rows) {
+      const segStart = new Date(Math.max(row.started_at.getTime(), period.start.getTime()));
+      const segEnd = new Date(Math.min((row.ended_at ?? period.end).getTime(), period.end.getTime()));
+      const usage = await this.events.usageIn(q, tenantId, customerId, segStart.toISOString(), segEnd.toISOString());
+      segments.push({ plan: parsePlan(row.definition), start: segStart, end: segEnd, usage });
+    }
+    // Usage of meters a segment's plan does not price is not billed; reconciliation reports it.
+    return ratePeriod(period, segments);
+  }
+
+  /** Handles every late-usage mark of a month up to the run's month; returns the ids of the adjustments created. */
+  private async adjustLatePeriods(tenantId: string, runMonthStart: string): Promise<number[]> {
+    const marks = await this.db.withTenant(tenantId, (q) =>
+      q.query<{ customer_id: string; period_start: Date }>(
+        `SELECT customer_id, period_start FROM late_periods
+          WHERE tenant_id = $1 AND period_start <= $2 ORDER BY period_start, customer_id`,
+        [tenantId, runMonthStart],
+      ),
+    );
+    const ids: number[] = [];
+    for (const mark of marks.rows) {
+      const id = await this.adjustLatePeriod(tenantId, mark.customer_id, mark.period_start);
+      if (id !== null) ids.push(id);
+    }
+    return ids;
+  }
+
+  private async adjustLatePeriod(tenantId: string, customerId: string, periodStart: Date): Promise<number | null> {
+    return this.db.withTenant(tenantId, async (q) => {
+      await lockPeriodExclusive(q, tenantId, periodStart.toISOString());
+      // Another run may have handled the mark while this one waited for the lock.
+      const mark = await q.query(
+        `DELETE FROM late_periods WHERE tenant_id = $1 AND customer_id = $2 AND period_start = $3 RETURNING 1`,
+        [tenantId, customerId, periodStart],
+      );
+      if (mark.rows.length === 0) return null;
+      const regular = await q.query<{ id: string; period_end: Date }>(
+        `SELECT id, period_end FROM invoices
+          WHERE tenant_id = $1 AND customer_id = $2 AND period_start = $3 AND kind = 'regular' AND status = 'issued'
+            FOR UPDATE`,
+        [tenantId, customerId, periodStart],
+      );
+      // The invoice was voided: its period is billed in full again, which covers the late usage.
+      if (regular.rows.length === 0) return null;
+      const regularId = Number(regular.rows[0].id);
+      const period: Period = { start: periodStart, end: regular.rows[0].period_end };
+      const rated = await this.rateCustomerPeriod(q, tenantId, customerId, period);
+      const billed = await q.query<{
+        plan_id: string;
+        segment_start: Date;
+        segment_end: Date;
+        meter: string;
+        quantity: string;
+        amount_cents: string;
+      }>(
+        `SELECT l.plan_id, l.segment_start, l.segment_end, l.meter, l.quantity::text AS quantity,
+                l.amount_cents::text AS amount_cents
+           FROM invoice_lines l JOIN invoices i ON i.tenant_id = l.tenant_id AND i.id = l.invoice_id
+          WHERE l.tenant_id = $1 AND l.kind IN ('usage', 'adjustment')
+            AND (i.id = $2 OR (i.adjusts_invoice_id = $2 AND i.status = 'issued'))`,
+        [tenantId, regularId],
+      );
+      const billedLines: BilledLine[] = billed.rows.map((r) => ({
+        planId: r.plan_id,
+        segmentStart: r.segment_start,
+        segmentEnd: r.segment_end,
+        meter: r.meter,
+        quantity: r.quantity,
+        amountCents: BigInt(r.amount_cents),
+      }));
+      const lines = adjustmentLines(rated.lines, billedLines);
+      if (lines.length === 0) return null;
+      // Void adjustments count too: a sequence number is never reused.
+      const next = await q.query<{ seq: number }>(
+        `SELECT coalesce(max(seq), 0) + 1 AS seq FROM invoices WHERE tenant_id = $1 AND adjusts_invoice_id = $2`,
+        [tenantId, regularId],
+      );
+      const inserted = await q.query<{ id: string }>(
+        `INSERT INTO invoices
+           (tenant_id, customer_id, period_start, period_end, total_cents, status, kind, adjusts_invoice_id, seq)
+         VALUES ($1, $2, $3, $4, 0, 'draft', 'adjustment', $5, $6) RETURNING id`,
+        [tenantId, customerId, periodStart, period.end, regularId, next.rows[0].seq],
+      );
+      const adjustmentId = Number(inserted.rows[0].id);
+      let total = 0n;
+      for (const line of lines) {
+        total += line.amountCents;
+        await q.query(
+          `INSERT INTO invoice_lines
+             (tenant_id, invoice_id, kind, meter, plan_id, segment_start, segment_end, description, quantity, amount_cents)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+          [
+            tenantId,
+            adjustmentId,
+            line.kind,
+            line.meter,
+            line.planId,
+            line.segmentStart,
+            line.segmentEnd,
+            line.description,
+            line.quantity,
+            line.amountCents.toString(),
+          ],
+        );
+      }
+      await q.query(
+        `UPDATE invoices SET total_cents = $3, status = 'issued', issued_at = now() WHERE tenant_id = $1 AND id = $2`,
+        [tenantId, adjustmentId, total.toString()],
+      );
+      await q.query(`INSERT INTO outbox (tenant_id, type, payload) VALUES ($1, 'adjustment.issued', $2)`, [
+        tenantId,
+        JSON.stringify({
+          invoiceId: adjustmentId,
+          kind: 'adjustment',
+          customerId,
+          periodStart: periodStart.toISOString(),
+          totalCents: total.toString(),
+          adjustsInvoiceId: regularId,
+        }),
+      ]);
+      return adjustmentId;
+    });
   }
 
   /**
@@ -172,22 +298,39 @@ export class InvoiceService {
       const found = await q.query<{
         id: string;
         status: DocumentStatus;
+        kind: 'regular' | 'adjustment';
         customer_id: string;
         period_start: Date;
         total_cents: string;
       }>(
-        `SELECT id, status, customer_id, period_start, total_cents FROM invoices
+        `SELECT id, status, kind, customer_id, period_start, total_cents FROM invoices
           WHERE tenant_id = $1 AND id = $2 FOR UPDATE`,
         [tenantId, id],
       );
       // Another tenant's invoice is reported exactly like a missing one, so its existence does not leak.
       if (found.rows.length === 0) throw new NotFoundException();
       const invoice = found.rows[0];
+      if (invoice.kind === 'adjustment') {
+        throw new ConflictException('an adjustment cannot be voided on its own; void its invoice');
+      }
       if (invoice.status === 'draft') throw new ConflictException('only an issued invoice can be voided');
       if (invoice.status === 'void') throw new ConflictException('the invoice is already void');
+      // Adjustments first: the database refuses to void an invoice while one of its adjustments is not void.
+      const adjustments = await q.query<{ id: string }>(
+        `UPDATE invoices SET status = 'void', voided_at = now()
+          WHERE tenant_id = $1 AND adjusts_invoice_id = $2 AND status = 'issued' RETURNING id`,
+        [tenantId, id],
+      );
+      const voidedAdjustmentIds = adjustments.rows.map((r) => Number(r.id)).sort((a, b) => a - b);
       await q.query(`UPDATE invoices SET status = 'void', voided_at = now() WHERE tenant_id = $1 AND id = $2`, [
         tenantId,
         id,
+      ]);
+      // The period is billed again in full, so a pending mark for it is obsolete.
+      await q.query(`DELETE FROM late_periods WHERE tenant_id = $1 AND customer_id = $2 AND period_start = $3`, [
+        tenantId,
+        invoice.customer_id,
+        invoice.period_start,
       ]);
       const invoiceId = Number(invoice.id);
       await q.query(`INSERT INTO outbox (tenant_id, type, payload) VALUES ($1, 'invoice.voided', $2)`, [
@@ -198,18 +341,19 @@ export class InvoiceService {
           customerId: invoice.customer_id,
           periodStart: invoice.period_start.toISOString(),
           totalCents: invoice.total_cents,
-          voidedAdjustmentIds: [],
+          voidedAdjustmentIds,
         }),
       ]);
-      return { id: invoiceId, status: 'void' as const, voidedAdjustmentIds: [] };
+      return { id: invoiceId, status: 'void' as const, voidedAdjustmentIds };
     });
   }
 
   async list(tenantId: string) {
     const { rows } = await this.db.withTenant(tenantId, (q) =>
       q.query(
-        `SELECT id, customer_id, period_start, period_end, total_cents, status, issued_at, voided_at FROM invoices
-          WHERE tenant_id = $1 ORDER BY id DESC LIMIT 200`,
+        `SELECT id, customer_id, period_start, period_end, total_cents, status, issued_at, voided_at, kind,
+                adjusts_invoice_id, seq
+           FROM invoices WHERE tenant_id = $1 ORDER BY id DESC LIMIT 200`,
         [tenantId],
       ),
     );
@@ -217,22 +361,27 @@ export class InvoiceService {
   }
 
   async get(tenantId: string, id: string) {
-    const { rows } = await this.db.withTenant(tenantId, (q) =>
-      q.query(
-        `SELECT id, customer_id, period_start, period_end, total_cents, status, issued_at, voided_at, created_at
+    return this.db.withTenant(tenantId, async (q) => {
+      const { rows } = await q.query(
+        `SELECT id, customer_id, period_start, period_end, total_cents, status, issued_at, voided_at, created_at,
+                kind, adjusts_invoice_id, seq
            FROM invoices WHERE tenant_id = $1 AND id = $2`,
         [tenantId, id],
-      ),
-    );
-    // Another tenant's invoice is reported exactly like a missing one, so its existence does not leak.
-    if (rows.length === 0) throw new NotFoundException();
-    const lines = await this.db.withTenant(tenantId, (q) =>
-      q.query(
+      );
+      // Another tenant's invoice is reported exactly like a missing one, so its existence does not leak.
+      if (rows.length === 0) throw new NotFoundException();
+      const lines = await q.query(
         `SELECT kind, description, meter, plan_id, segment_start, segment_end, quantity, amount_cents
            FROM invoice_lines WHERE tenant_id = $1 AND invoice_id = $2 ORDER BY id`,
         [tenantId, id],
-      ),
-    );
-    return { ...rows[0], lines: lines.rows };
+      );
+      if (rows[0].kind === 'adjustment') return { ...rows[0], lines: lines.rows };
+      const adjustments = await q.query(
+        `SELECT id, seq, status, total_cents, issued_at, voided_at FROM invoices
+          WHERE tenant_id = $1 AND adjusts_invoice_id = $2 ORDER BY seq`,
+        [tenantId, id],
+      );
+      return { ...rows[0], lines: lines.rows, adjustments: adjustments.rows };
+    });
   }
 }

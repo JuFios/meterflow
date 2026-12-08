@@ -1,10 +1,11 @@
-import { decCompare, parseDecimal } from './decimal';
+import { decAdd, decCompare, decSub, formatDecimal, parseDecimal } from './decimal';
+import type { Dec } from './decimal';
 import { periodFor } from './period';
 import type { Period } from './period';
 import { validateMeterRule } from './plan';
 import { prorate } from './proration';
 import { rateMeter } from './rating';
-import type { DocumentLine, RatedDocument, Segment } from './types';
+import type { DecimalString, DocumentLine, RatedDocument, Segment } from './types';
 
 const DAY_MS = 86_400_000;
 const ZERO = parseDecimal('0');
@@ -142,4 +143,79 @@ export function ratePeriod(period: Period, segments: Segment[]): RatedDocument {
     totalCents: lines.reduce((sum, line) => sum + line.amountCents, 0n),
     unpriced,
   };
+}
+
+export interface BilledLine {
+  planId: string;
+  segmentStart: Date;
+  segmentEnd: Date;
+  meter: string;
+  quantity: DecimalString;
+  amountCents: bigint;
+}
+
+interface KeyTotals {
+  planId: string;
+  segmentStart: Date;
+  segmentEnd: Date;
+  meter: string;
+  quantity: Dec;
+  amountCents: bigint;
+}
+
+function usageKey(line: { planId: string; segmentStart: Date; segmentEnd: Date; meter: string }): string {
+  return JSON.stringify([line.planId, line.segmentStart.getTime(), line.segmentEnd.getTime(), line.meter]);
+}
+
+/**
+ * Adjustment lines (kind 'adjustment') for every usage key whose current quantity or amount differs from what was
+ * billed. A key is (plan, segment start, segment end, meter). Billed lines are summed per key, so earlier
+ * adjustments count as billed. Keys come in the order of the current usage lines, then billed-only keys in billed
+ * order, whose current value is zero.
+ */
+export function adjustmentLines(current: DocumentLine[], billed: BilledLine[]): DocumentLine[] {
+  const keys = new Map<string, { current: KeyTotals | null; billed: KeyTotals | null }>();
+  const slot = (key: string) => {
+    let entry = keys.get(key);
+    if (!entry) {
+      entry = { current: null, billed: null };
+      keys.set(key, entry);
+    }
+    return entry;
+  };
+  const add = (existing: KeyTotals | null, line: BilledLine): KeyTotals => ({
+    planId: line.planId,
+    segmentStart: line.segmentStart,
+    segmentEnd: line.segmentEnd,
+    meter: line.meter,
+    quantity: decAdd(existing ? existing.quantity : ZERO, parseDecimal(line.quantity)),
+    amountCents: (existing ? existing.amountCents : 0n) + line.amountCents,
+  });
+  for (const line of current) {
+    if (line.kind !== 'usage' || line.meter === null) continue;
+    const entry = slot(usageKey({ ...line, meter: line.meter }));
+    entry.current = add(entry.current, { ...line, meter: line.meter });
+  }
+  for (const line of billed) {
+    const entry = slot(usageKey(line));
+    entry.billed = add(entry.billed, line);
+  }
+  const lines: DocumentLine[] = [];
+  for (const { current: now, billed: before } of keys.values()) {
+    const key = (now ?? before) as KeyTotals;
+    const quantity = decSub(now ? now.quantity : ZERO, before ? before.quantity : ZERO);
+    const amountCents = (now ? now.amountCents : 0n) - (before ? before.amountCents : 0n);
+    if (decCompare(quantity, ZERO) === 0 && amountCents === 0n) continue;
+    lines.push({
+      kind: 'adjustment',
+      description: `Usage adjustment: ${key.meter}`,
+      planId: key.planId,
+      segmentStart: key.segmentStart,
+      segmentEnd: key.segmentEnd,
+      meter: key.meter,
+      quantity: formatDecimal(quantity),
+      amountCents,
+    });
+  }
+  return lines;
 }

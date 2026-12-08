@@ -100,13 +100,15 @@ describe('late events of issued periods', () => {
       const second = ingest('second', '500', '2026-11-11T00:00:00Z');
       await Promise.all([running, second]);
 
+      // The same run may already have turned the mark into an adjustment, so every issued document of the month counts.
       const line = await db.pool.query<{ quantity: string }>(
-        `SELECT l.quantity FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
-          WHERE i.tenant_id = $1 AND i.customer_id = $2 AND i.period_start = $3
-            AND l.kind = 'usage' AND l.meter = 'api_calls'`,
+        `SELECT coalesce(sum(l.quantity), 0)::text AS quantity
+           FROM invoice_lines l JOIN invoices i ON i.tenant_id = l.tenant_id AND i.id = l.invoice_id
+          WHERE i.tenant_id = $1 AND i.customer_id = $2 AND i.period_start = $3 AND i.status = 'issued'
+            AND l.kind IN ('usage', 'adjustment') AND l.meter = 'api_calls'`,
         [DEMO.acme, DEMO.acmeCustomer, NOVEMBER],
       );
-      const billed = line.rows.length === 0 ? 0 : Number(line.rows[0].quantity);
+      const billed = Number(line.rows[0].quantity);
       const marked = (await marks()).length === 1;
       expect(billed + (marked ? 500 : 0)).toBe(1500);
       expect(marked).toBe(billed === 1000);

@@ -114,7 +114,7 @@ export class EventsService {
                  FROM unnest($2::uuid[], $3::timestamptz[]) AS r (c, t)
                 WHERE EXISTS (SELECT 1 FROM invoices i WHERE i.tenant_id = $1 AND i.customer_id = r.c
                                 AND i.period_start = date_trunc('month', r.t AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'
-                                AND i.status = 'issued')
+                                AND i.kind = 'regular' AND i.status = 'issued')
                 ORDER BY 2, 3
                ON CONFLICT DO NOTHING`,
               [tenantId, inserted.rows.map((r) => r.customer_id), inserted.rows.map((r) => r.occurred_at)],

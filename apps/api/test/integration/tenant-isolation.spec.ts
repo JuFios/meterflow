@@ -79,6 +79,29 @@ interface MatrixRow {
   check: (ctx: MatrixContext) => Promise<void>;
 }
 
+// Records a late November event for the acme customer and runs November; returns the adjustment id.
+async function createAdjustment(api: TestApi, acme: AcmeIds): Promise<number> {
+  const event = await api.request('POST', '/v1/events', {
+    key: DEMO_KEYS.acme,
+    body: {
+      events: [
+        {
+          idempotencyKey: 'late-adjustment',
+          customerId: acme.customer,
+          meter: 'api_calls',
+          quantity: 5,
+          occurredAt: '2026-11-20T00:00:00Z',
+        },
+      ],
+    },
+  });
+  expect(event.status).toBe(200);
+  const run = await api.request('POST', '/v1/invoices/run', { key: DEMO_KEYS.acme, body: { month: '2026-11' } });
+  expect(run.status).toBeLessThan(300);
+  expect(run.body.adjustmentIds).toHaveLength(1);
+  return run.body.adjustmentIds[0];
+}
+
 const idsOf = (list: unknown): string[] => (list as { id: unknown }[]).map((item) => String(item.id));
 
 interface Receiver {
@@ -171,6 +194,28 @@ const matrix: MatrixRow[] = [
       expect(foreign.status).toBe(404);
       expect(foreign.body).toEqual(missing.body);
       const still = await api.request('GET', `/v1/invoices/${acme.invoice}`, { key: DEMO_KEYS.acme });
+      expect(still.body.status).toBe('issued');
+    },
+  },
+  {
+    name: "GET another tenant's adjustment is 404",
+    check: async ({ api, acme }) => {
+      const adjustment = await createAdjustment(api, acme);
+      const foreign = await api.request('GET', `/v1/invoices/${adjustment}`, { key: DEMO_KEYS.globex });
+      const missing = await api.request('GET', '/v1/invoices/999999', { key: DEMO_KEYS.globex });
+      expect(foreign.status).toBe(404);
+      expect(foreign.body).toEqual(missing.body);
+    },
+  },
+  {
+    name: "POST void of another tenant's adjustment is 404 and changes nothing",
+    check: async ({ api, acme }) => {
+      const adjustment = await createAdjustment(api, acme);
+      const foreign = await api.request('POST', `/v1/invoices/${adjustment}/void`, { key: DEMO_KEYS.globex });
+      const missing = await api.request('POST', '/v1/invoices/999999/void', { key: DEMO_KEYS.globex });
+      expect(foreign.status).toBe(404);
+      expect(foreign.body).toEqual(missing.body);
+      const still = await api.request('GET', `/v1/invoices/${adjustment}`, { key: DEMO_KEYS.acme });
       expect(still.body.status).toBe('issued');
     },
   },

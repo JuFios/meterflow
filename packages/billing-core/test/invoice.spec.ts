@@ -1,6 +1,6 @@
 import fc from 'fast-check';
-import { monthPeriod, prorate, ratePeriod, ratePlan } from '../src';
-import type { Plan, Segment } from '../src';
+import { adjustmentLines, monthPeriod, prorate, ratePeriod, ratePlan } from '../src';
+import type { BilledLine, DocumentLine, Plan, Segment } from '../src';
 
 const d = (day: string): Date => new Date(`${day}T00:00:00Z`);
 
@@ -318,5 +318,94 @@ describe('ratePeriod properties', () => {
       ),
       RUNS,
     );
+  });
+});
+
+describe('adjustmentLines', () => {
+  const start = d('2026-11-01');
+  const end = d('2026-12-01');
+  const usage = (meter: string, quantity: string, amountCents: bigint): DocumentLine => ({
+    kind: 'usage',
+    description: `Usage: ${meter}`,
+    planId: 'starter',
+    segmentStart: start,
+    segmentEnd: end,
+    meter,
+    quantity,
+    amountCents,
+  });
+  const billed = (meter: string, quantity: string, amountCents: bigint): BilledLine => ({
+    planId: 'starter',
+    segmentStart: new Date(start.getTime()),
+    segmentEnd: new Date(end.getTime()),
+    meter,
+    quantity,
+    amountCents,
+  });
+
+  it('prices late usage at the tier the total reaches', () => {
+    const period = monthPeriod('2026-11');
+    const rated = ratePeriod(period, [{ plan: STARTER, start, end, usage: { api_calls: '150000' } }]);
+    const lines = adjustmentLines(rated.lines, [billed('api_calls', '100000', 0n)]);
+    expect(lines).toEqual([
+      {
+        kind: 'adjustment',
+        description: 'Usage adjustment: api_calls',
+        planId: 'starter',
+        segmentStart: start,
+        segmentEnd: end,
+        meter: 'api_calls',
+        quantity: '50000',
+        amountCents: 11500n,
+      },
+    ]);
+  });
+
+  it('counts earlier adjustments as billed', () => {
+    const lines = adjustmentLines(
+      [usage('api_calls', '160000', 13800n)],
+      [billed('api_calls', '100000', 0n), billed('api_calls', '50000', 11500n)],
+    );
+    expect(lines.map((l) => [l.quantity, l.amountCents])).toEqual([['10000', 2300n]]);
+  });
+
+  it('records late usage inside a free tier with a zero amount', () => {
+    const lines = adjustmentLines([usage('api_calls', '60000', 0n)], [billed('api_calls', '50000', 0n)]);
+    expect(lines.map((l) => [l.quantity, l.amountCents])).toEqual([['10000', 0n]]);
+  });
+
+  it('can lower the amount when a volume price drops', () => {
+    const lines = adjustmentLines([usage('storage_gb', '101', 505n)], [billed('storage_gb', '100', 1000n)]);
+    expect(lines.map((l) => [l.quantity, l.amountCents])).toEqual([['1', -495n]]);
+  });
+
+  it('returns nothing when nothing differs', () => {
+    expect(adjustmentLines([usage('api_calls', '100', 5n)], [billed('api_calls', '100', 5n)])).toEqual([]);
+  });
+
+  it('ignores fee lines of the current rating', () => {
+    const fee: DocumentLine = { ...usage('api_calls', '1', 4900n), kind: 'base', meter: null };
+    expect(adjustmentLines([fee], [])).toEqual([]);
+  });
+
+  it('turns a billed-only key into a negative line', () => {
+    const lines = adjustmentLines([], [billed('api_calls', '10', 50n)]);
+    expect(lines.map((l) => [l.meter, l.quantity, l.amountCents])).toEqual([['api_calls', '-10', -50n]]);
+  });
+
+  it('compares fractional quantities exactly', () => {
+    const lines = adjustmentLines(
+      [usage('storage_gb', '0.3', 1n)],
+      [billed('storage_gb', '0.1', 0n), billed('storage_gb', '0.2', 1n)],
+    );
+    expect(lines).toEqual([]);
+  });
+
+  it('keeps the order of the current lines, then billed-only keys', () => {
+    const lines = adjustmentLines(
+      [usage('storage_gb', '2', 2n), usage('api_calls', '2', 2n)],
+      [billed('zeta', '1', 1n), billed('api_calls', '1', 1n)],
+    );
+    expect(lines.map((l) => l.meter)).toEqual(['storage_gb', 'api_calls', 'zeta']);
   });
 });
