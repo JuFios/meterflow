@@ -5,7 +5,6 @@ import { createServer, Server } from 'http';
 import type { AddressInfo } from 'net';
 import { AppModule } from '../../src/app.module';
 import { Db } from '../../src/db';
-import { WorkerDb } from '../../src/worker-db';
 import { DEMO, seedDemo } from '../../src/seed';
 import { startDispatcher } from './support/dispatcher';
 import { TestApi, startTestApi } from './support/http';
@@ -166,9 +165,7 @@ describe('webhook secrets', () => {
     try {
       const builder = Test.createTestingModule({ imports: [AppModule] })
         .overrideProvider(Db)
-        .useValue(db.app)
-        .overrideProvider(WorkerDb)
-        .useValue(db.worker);
+        .useValue(db.app);
       const error = await builder.compile().then(
         () => undefined,
         (e: Error) => e,

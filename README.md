@@ -11,9 +11,9 @@ rates them against plans, generates monthly invoices and notifies tenants throug
 
 ## Run
 
-    docker compose up --build        # web :3000, api :3001, postgres :5432
+    docker compose up --build        # web :3000, api :3001, postgres :5432, two webhook workers
 
-A one-shot `migrate` service applies the database migrations, gives the service roles their logins and inserts the demo data before the API starts. The API connects as `meterflow_app` and the webhook dispatcher as `meterflow_worker`; neither can bypass row-level security, so every statement on tenant data runs in a transaction scoped to one tenant.
+A one-shot `migrate` service applies the database migrations, gives the service roles their logins and inserts the demo data before the API and the workers start. The API serves HTTP and never sends webhooks; the `worker` service (`node apps/api/dist/worker`, same image, no HTTP) sends them, in two replicas that compete for the same deliveries – a delivery is held by one worker at a time through its lease (found issue 19). On SIGTERM a worker stops claiming and waits for the attempts in flight (at most `WEBHOOK_TIMEOUT_MS`); a delivery cut off anyway is sent again once its lease expires. The API connects as `meterflow_app` and the workers as `meterflow_worker`; neither can bypass row-level security, so every statement on tenant data runs in a transaction scoped to one tenant.
 
 or locally:
 
@@ -22,6 +22,7 @@ or locally:
     npm run build -w @meterflow/api
     npm run migrate -w @meterflow/api
     npm start -w @meterflow/api
+    npm run worker -w @meterflow/api   # sends webhooks; any number may run
     npm run dev -w @meterflow/web
 
 Demo API keys with `SEED_DEMO=true` (header `x-api-key`), for local development only:
@@ -29,7 +30,7 @@ Demo API keys with `SEED_DEMO=true` (header `x-api-key`), for local development 
 - Acme: `mf_acacacacacac0001_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef`
 - Globex: `mf_6b6b6b6b6b6b0002_fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210`
 
-Configuration: copy `.env.example` to `.env`; `npm start`, `npm run migrate` and the tests read it, and variables already set in the environment take precedence. Web: `apps/web/.env.example`.
+Configuration: copy `.env.example` to `.env`; `npm start`, `npm run worker`, `npm run migrate` and the tests read it, and variables already set in the environment take precedence. Web: `apps/web/.env.example`.
 
 ### Database migrations
 

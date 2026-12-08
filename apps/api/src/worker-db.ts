@@ -1,4 +1,4 @@
-import { OnModuleDestroy } from '@nestjs/common';
+import { OnApplicationShutdown } from '@nestjs/common';
 import type { Pool, QueryResult, QueryResultRow } from 'pg';
 import { Queryable, connectFromEnv, inTenantTransaction } from './db';
 
@@ -8,7 +8,7 @@ import { Queryable, connectFromEnv, inTenantTransaction } from './db';
  * permissive policies on those two tables only). Endpoints and their secrets are read only inside a transaction
  * scoped to the delivery's tenant.
  */
-export class WorkerDb implements OnModuleDestroy {
+export class WorkerDb implements OnApplicationShutdown {
   private closed = false;
 
   constructor(private readonly pool: Pool) {}
@@ -32,7 +32,11 @@ export class WorkerDb implements OnModuleDestroy {
     await this.pool.end();
   }
 
-  onModuleDestroy(): Promise<void> {
+  /**
+   * Nest runs the destroy hooks of all providers at once, and the dispatcher's waits for the attempts in flight, which
+   * still record their results here. Shutdown hooks run after every destroy hook, so the pool closes only then.
+   */
+  onApplicationShutdown(): Promise<void> {
     return this.close();
   }
 }

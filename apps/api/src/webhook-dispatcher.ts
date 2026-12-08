@@ -98,6 +98,7 @@ export class WebhookDispatcher implements OnModuleInit, OnModuleDestroy {
    * probably due, so the next pass starts at once; otherwise it waits `pollIntervalMs`.
    */
   onModuleInit(): void {
+    this.logger.log('webhook dispatcher started');
     const tick = (): void => {
       let claimed = 0;
       this.running = this.dispatchOnce()

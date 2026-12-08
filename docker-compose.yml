@@ -22,7 +22,6 @@ services:
     environment:
       PORT: 3001
       DATABASE_URL: postgres://meterflow_app:meterflow_app@postgres:5432/meterflow
-      WORKER_DATABASE_URL: postgres://meterflow_worker:meterflow_worker@postgres:5432/meterflow
       WEBHOOK_SECRET_KEY: ZGV2LW9ubHktd2ViaG9vay1zZWNyZXQta2V5LTAwMDA=
       WEBHOOK_ALLOW_HTTP: "false"
       WEBHOOK_ALLOW_PRIVATE_ADDRESSES: "false"
@@ -32,6 +31,23 @@ services:
       TENANT_BURST: 100
     depends_on: { postgres: { condition: service_healthy }, migrate: { condition: service_completed_successfully } }
     ports: ["3001:3001"]
+  # Sends webhooks. Two replicas compete for the same deliveries; leases keep each one sent by one of them at a time.
+  worker:
+    image: meterflow-api:local
+    build: { context: ., dockerfile: apps/api/Dockerfile }
+    command: ["node", "apps/api/dist/worker"]
+    environment:
+      WORKER_DATABASE_URL: postgres://meterflow_worker:meterflow_worker@postgres:5432/meterflow
+      WEBHOOK_SECRET_KEY: ZGV2LW9ubHktd2ViaG9vay1zZWNyZXQta2V5LTAwMDA=
+      WEBHOOK_ALLOW_HTTP: "false"
+      WEBHOOK_ALLOW_PRIVATE_ADDRESSES: "false"
+      DISPATCH_INTERVAL_MS: 2000
+    depends_on: { postgres: { condition: service_healthy }, migrate: { condition: service_completed_successfully } }
+    deploy: { replicas: 2 }
+    # On stop a worker finishes the attempts in flight (up to WEBHOOK_TIMEOUT_MS, at most 30 s) and records them;
+    # Docker's default of 10 s would kill it first.
+    stop_grace_period: 60s
+    restart: unless-stopped
   web:
     build:
       context: .
