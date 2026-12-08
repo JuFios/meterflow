@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
-import { monthPeriod, parsePlan, ratePlan } from '@meterflow/billing-core';
+import { monthPeriod, parsePlan, ratePeriod } from '@meterflow/billing-core';
+import type { Segment } from '@meterflow/billing-core';
 import { Db } from './db';
 import { EventsService } from './events.service';
 
@@ -12,8 +13,6 @@ export interface RunResult {
   results: { customerId: string; invoiceId: number; status: 'draft' | 'issued' | 'already_issued' }[];
 }
 
-const USAGE_PREFIX = 'Usage: ';
-
 @Injectable()
 export class InvoiceService {
   constructor(
@@ -22,7 +21,8 @@ export class InvoiceService {
   ) {}
 
   /**
-   * Bills every subscribed customer for a month, e.g. "2026-11". A month that has not ended yet gets a draft that
+   * Bills every customer with a subscription in a month, e.g. "2026-11", segment by segment: each subscription
+   * segment of the month is billed with proration and its own usage. A month that has not ended yet gets a draft that
    * every run rebuilds from the usage so far; nothing is announced for a draft. Once the month has ended, the run
    * issues the draft in the same transaction that writes its lines and its outbox message, and an issued invoice
    * is never touched again. Whether the month has ended is decided by the database clock.
@@ -33,49 +33,79 @@ export class InvoiceService {
     const period = monthPeriod(month);
     const start = period.start.toISOString();
     const end = period.end.toISOString();
-    const { subs, started, ended } = await this.db.withTenant(tenantId, async (q) => {
-      const found = await q.query<{ customer_id: string; plan_id: string; definition: unknown }>(
-        `SELECT s.customer_id, s.plan_id, p.definition
-           FROM subscriptions s JOIN plans p ON p.tenant_id = s.tenant_id AND p.id = s.plan_id
-          WHERE s.tenant_id = $1 AND s.ended_at IS NULL
-          ORDER BY s.customer_id`,
-        [tenantId],
+    const { customers, started, ended } = await this.db.withTenant(tenantId, async (q) => {
+      const found = await q.query<{ customer_id: string }>(
+        `SELECT DISTINCT customer_id FROM subscriptions s
+          WHERE s.tenant_id = $1 AND s.started_at < $3 AND (s.ended_at IS NULL OR s.ended_at > $2)
+          ORDER BY customer_id`,
+        [tenantId, start, end],
       );
+      const definitions = await q.query<{ definition: unknown }>(
+        `SELECT DISTINCT ON (p.id) p.definition
+           FROM subscriptions s JOIN plans p ON p.tenant_id = s.tenant_id AND p.id = s.plan_id
+          WHERE s.tenant_id = $1 AND s.started_at < $3 AND (s.ended_at IS NULL OR s.ended_at > $2)
+          ORDER BY p.id`,
+        [tenantId, start, end],
+      );
+      // Check every plan before the first invoice is written, so a broken plan bills nobody.
+      for (const row of definitions.rows) parsePlan(row.definition);
       const clock = await q.query<{ not_started: boolean; ended: boolean }>(
         `SELECT now() < $1::timestamptz AS not_started, now() >= $2::timestamptz AS ended`,
         [start, end],
       );
-      return { subs: found.rows, started: !clock.rows[0].not_started, ended: clock.rows[0].ended };
+      return {
+        customers: found.rows.map((r) => r.customer_id),
+        started: !clock.rows[0].not_started,
+        ended: clock.rows[0].ended,
+      };
     });
     if (!started) throw new BadRequestException('month has not started');
-    // Check every plan before the first invoice is written, so a broken plan bills nobody.
-    const plans = subs.map((sub) => parsePlan(sub.definition));
     const results: RunResult['results'] = [];
-    for (const [i, sub] of subs.entries()) {
+    for (const customerId of customers) {
       const result = await this.db.withTenant(tenantId, async (q) => {
-        const usage = await this.events.usageIn(q, tenantId, sub.customer_id, start, end);
-        const rated = ratePlan(plans[i], usage);
+        const history = await q.query<{ started_at: Date; ended_at: Date | null; definition: unknown }>(
+          `SELECT s.started_at, s.ended_at, p.definition
+             FROM subscriptions s JOIN plans p ON p.tenant_id = s.tenant_id AND p.id = s.plan_id
+            WHERE s.tenant_id = $1 AND s.customer_id = $2 AND s.started_at < $4
+              AND (s.ended_at IS NULL OR s.ended_at > $3)
+            ORDER BY s.started_at`,
+          [tenantId, customerId, start, end],
+        );
+        const segments: Segment[] = [];
+        for (const row of history.rows) {
+          const segStart = new Date(Math.max(row.started_at.getTime(), period.start.getTime()));
+          const segEnd = new Date(Math.min((row.ended_at ?? period.end).getTime(), period.end.getTime()));
+          const usage = await this.events.usageIn(
+            q,
+            tenantId,
+            customerId,
+            segStart.toISOString(),
+            segEnd.toISOString(),
+          );
+          segments.push({ plan: parsePlan(row.definition), start: segStart, end: segEnd, usage });
+        }
+        // Usage of meters a segment's plan does not price is not billed; reconciliation reports it.
+        const rated = ratePeriod(period, segments);
         await q.query(
           `INSERT INTO invoices (tenant_id, customer_id, period_start, period_end, total_cents, status)
            VALUES ($1, $2, $3, $4, 0, 'draft')
            ON CONFLICT (tenant_id, customer_id, period_start) WHERE status <> 'void' DO NOTHING`,
-          [tenantId, sub.customer_id, period.start, period.end],
+          [tenantId, customerId, period.start, period.end],
         );
         // The row lock serialises runs of the same customer and month and keeps a concurrent void out.
         const current = await q.query<{ id: string; status: DocumentStatus }>(
           `SELECT id, status FROM invoices
             WHERE tenant_id = $1 AND customer_id = $2 AND period_start = $3 AND status <> 'void' FOR UPDATE`,
-          [tenantId, sub.customer_id, period.start],
+          [tenantId, customerId, period.start],
         );
         // Voided between the insert and the lock by a concurrent request; the next run bills the period again.
         if (current.rows.length === 0) throw new ConflictException('the invoice changed while billing; run again');
         const invoiceId = Number(current.rows[0].id);
         if (current.rows[0].status === 'issued') {
-          return { customerId: sub.customer_id, invoiceId, status: 'already_issued' as const };
+          return { customerId, invoiceId, status: 'already_issued' as const };
         }
         await q.query(`DELETE FROM invoice_lines WHERE tenant_id = $1 AND invoice_id = $2`, [tenantId, invoiceId]);
-        for (const [n, line] of rated.lines.entries()) {
-          const isBase = n === 0;
+        for (const line of rated.lines) {
           await q.query(
             `INSERT INTO invoice_lines
                (tenant_id, invoice_id, kind, meter, plan_id, segment_start, segment_end, description, quantity, amount_cents)
@@ -83,11 +113,11 @@ export class InvoiceService {
             [
               tenantId,
               invoiceId,
-              isBase ? 'base' : 'usage',
-              isBase ? null : line.description.slice(USAGE_PREFIX.length),
-              sub.plan_id,
-              period.start,
-              period.end,
+              line.kind,
+              line.meter,
+              line.planId,
+              line.segmentStart,
+              line.segmentEnd,
               line.description,
               line.quantity,
               line.amountCents.toString(),
@@ -101,7 +131,7 @@ export class InvoiceService {
             invoiceId,
             total,
           ]);
-          return { customerId: sub.customer_id, invoiceId, status: 'draft' as const };
+          return { customerId, invoiceId, status: 'draft' as const };
         }
         await q.query(
           `UPDATE invoices SET total_cents = $3, status = 'issued', issued_at = now() WHERE tenant_id = $1 AND id = $2`,
@@ -112,12 +142,12 @@ export class InvoiceService {
           JSON.stringify({
             invoiceId,
             kind: 'regular',
-            customerId: sub.customer_id,
+            customerId,
             periodStart: period.start.toISOString(),
             totalCents: total,
           }),
         ]);
-        return { customerId: sub.customer_id, invoiceId, status: 'issued' as const };
+        return { customerId, invoiceId, status: 'issued' as const };
       });
       results.push(result);
     }
