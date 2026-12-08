@@ -44,9 +44,16 @@ export function loadMigrations(dir: string = MIGRATIONS_DIR): Migration[] {
   return migrations.sort((a, b) => a.version - b.version);
 }
 
+/**
+ * Work a migration needs done first that SQL cannot do, keyed by the migration's version. A hook runs only when its
+ * migration is pending, after the earlier pending migrations are committed and while the migration lock is held; if it
+ * throws, the run stops and its migration is not applied.
+ */
+export type MigrationHooks = Record<number, (pool: Pool) => Promise<void>>;
+
 export async function migrate(
   pool: Pool,
-  opts: { dir?: string; log?: (message: string) => void } = {},
+  opts: { dir?: string; log?: (message: string) => void; before?: MigrationHooks } = {},
 ): Promise<{ applied: number[] }> {
   const client = await pool.connect();
   // The lock is held by the session: if cleanup fails, destroy the connection instead of returning it to
@@ -96,6 +103,15 @@ export async function migrate(
 
       const applied: number[] = [];
       for (const m of pending) {
+        const hook = opts.before?.[m.version];
+        if (hook) {
+          try {
+            await hook(pool);
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            throw new Error(`Preparing migration ${m.name}.sql failed: ${message}`, { cause: err });
+          }
+        }
         try {
           await client.query('BEGIN');
           await client.query(m.sql);

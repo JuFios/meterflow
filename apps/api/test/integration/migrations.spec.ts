@@ -150,4 +150,39 @@ describe('migrate', () => {
     await migrate(db.pool, { dir, log });
     expect(log.mock.calls.map((c) => c[0])).toEqual([`applied ${FILE_A}`, `applied ${FILE_B}`]);
   });
+
+  const FILE_C = '0003_create_c.sql';
+  const SQL_C = 'CREATE TABLE c (id int);';
+
+  it('runs a hook right before its migration and only while it is pending', async () => {
+    const dir = makeDir({ [FILE_A]: SQL_A, [FILE_B]: SQL_B, [FILE_C]: SQL_C });
+    const seen: Array<number | null> = [];
+    const before = {
+      2: async (pool: Pool) => {
+        const res = await pool.query('SELECT max(version)::int AS v FROM schema_migrations');
+        seen.push(res.rows[0].v);
+      },
+    };
+    await migrate(db.pool, { dir, before });
+    expect(seen).toEqual([1]);
+    expect(await recordedVersions()).toEqual([1, 2, 3]);
+
+    await migrate(db.pool, { dir, before });
+    expect(seen).toEqual([1]);
+  });
+
+  it('a failing hook stops the run before its migration', async () => {
+    const dir = makeDir({ [FILE_A]: SQL_A, [FILE_B]: SQL_B, [FILE_C]: SQL_C });
+    const failing = {
+      2: async () => {
+        throw new Error('not ready');
+      },
+    };
+    await expect(migrate(db.pool, { dir, before: failing })).rejects.toThrow(/Preparing migration 0002.*not ready/);
+    expect(await recordedVersions()).toEqual([1]);
+
+    const result = await migrate(db.pool, { dir, before: { 2: async () => undefined } });
+    expect(result).toEqual({ applied: [2, 3] });
+    expect(await recordedVersions()).toEqual([1, 2, 3]);
+  });
 });

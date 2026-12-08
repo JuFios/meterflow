@@ -108,8 +108,11 @@ describe('webhook secrets', () => {
     expect(dumps.rows.length).toBeGreaterThanOrEqual(4);
     for (const row of dumps.rows) expect(row.t).not.toContain(secret);
 
-    const { rows } = await db.pool.query('SELECT legacy_secret FROM webhook_endpoints');
-    expect(rows).toEqual([{ legacy_secret: null }]);
+    const { rows } = await db.pool.query(
+      `SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'webhook_endpoints' AND column_name = 'legacy_secret'`,
+    );
+    expect(rows).toEqual([]);
   });
 
   it('the dispatcher signs with the decrypted secret', async () => {
