@@ -62,8 +62,17 @@ function quantityText(quantity: unknown): string | null {
 }
 
 // Postgres text cannot hold U+0000.
+// A lone surrogate is not valid UTF-8; it would reach Postgres as U+FFFD and merge different keys into one.
+const LONE_SURROGATE = /\p{Cs}/u;
+
 function isBoundedText(value: unknown, max: number): value is string {
-  return typeof value === 'string' && value.length >= 1 && value.length <= max && !value.includes('\u0000');
+  return (
+    typeof value === 'string' &&
+    value.length >= 1 &&
+    value.length <= max &&
+    !value.includes('\u0000') &&
+    !LONE_SURROGATE.test(value)
+  );
 }
 
 export function isValidIdempotencyKey(value: unknown): value is string {
@@ -77,9 +86,9 @@ type ShapeReason = Extract<
 
 const MESSAGES: Record<ShapeReason, string> = {
   invalid_event: 'event must be an object',
-  invalid_idempotency_key: 'idempotencyKey must be a string of 1 to 128 characters without NUL',
+  invalid_idempotency_key: 'idempotencyKey must be valid Unicode text of 1 to 128 UTF-16 code units, without NUL',
   invalid_customer_id: 'customerId must be a UUID',
-  invalid_meter: 'meter must be a string of 1 to 64 characters without NUL',
+  invalid_meter: 'meter must be valid Unicode text of 1 to 64 UTF-16 code units, without NUL',
   invalid_quantity:
     'quantity must be a positive decimal string with at most 14 integer and 6 fractional digits ("1.5"), ' +
     'or a JSON number with at most 15 significant digits',

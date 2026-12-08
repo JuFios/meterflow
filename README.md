@@ -60,9 +60,9 @@ Reasons an event is rejected (the result also carries a readable `message`):
 | `reason` | The event |
 |---|---|
 | `invalid_event` | is not a JSON object |
-| `invalid_idempotency_key` | has no `idempotencyKey` of 1 to 128 characters (NUL not allowed) |
+| `invalid_idempotency_key` | has no `idempotencyKey` of 1 to 128 UTF-16 code units of valid Unicode (no NUL, no unpaired surrogate) |
 | `invalid_customer_id` | has a `customerId` that is not a UUID |
-| `invalid_meter` | has no `meter` of 1 to 64 characters |
+| `invalid_meter` | has no `meter` of 1 to 64 UTF-16 code units of valid Unicode (no NUL, no unpaired surrogate) |
 | `invalid_quantity` | has a `quantity` that is not positive or does not fit the limits above |
 | `invalid_occurred_at` | has an `occurredAt` that is not an RFC 3339 date-time with an offset |
 | `unknown_customer` | names a customer the tenant does not have |

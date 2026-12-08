@@ -24,6 +24,9 @@ describe('validateEvent', () => {
     ['empty', ''],
     ['too long', 'k'.repeat(129)],
     ['containing NUL', 'a\u0000b'],
+    // Postgres would store a lone surrogate as U+FFFD, so two different keys would become one.
+    ['containing a lone surrogate', 'a\ud800b'],
+    ['ending in a high surrogate', 'key\ud83d'],
   ])('rejects a %s idempotency key', (_label, idempotencyKey) => {
     expect(reasonOf({ ...valid, idempotencyKey })).toBe('invalid_idempotency_key');
   });
@@ -36,6 +39,7 @@ describe('validateEvent', () => {
     ['empty', ''],
     ['too long', 'm'.repeat(65)],
     ['containing NUL', 'api\u0000calls'],
+    ['containing a lone surrogate', 'api\udc00calls'],
   ])('rejects a %s meter', (_label, meter) => {
     expect(reasonOf({ ...valid, meter })).toBe('invalid_meter');
   });
@@ -77,6 +81,10 @@ describe('validateEvent', () => {
 
   it.each([undefined, 'not a date', '2026-11-30T23:30:00', '2026-02-30T00:00:00Z'])('rejects the occurredAt %j', (occurredAt) => {
     expect(reasonOf({ ...valid, occurredAt })).toBe('invalid_occurred_at');
+  });
+
+  it('accepts a key with characters outside the Basic Multilingual Plane', () => {
+    expect(validateEvent({ ...valid, idempotencyKey: 'order-\u{1F600}' }).ok).toBe(true);
   });
 
   it('normalises a valid event', () => {
