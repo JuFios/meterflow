@@ -4,6 +4,12 @@ import { WorkerDb } from '../../../src/worker-db';
 import { TEST_WEBHOOK_KEY } from './keys';
 import { TestDatabase, processTimeZone, roleUrl } from './test-db';
 
+/** Which webhook destinations the code under test may use. Omitted flags are allowed, for local receivers. */
+export interface DestinationOptions {
+  allowHttp?: boolean;
+  allowPrivateAddresses?: boolean;
+}
+
 export interface TestDispatcher {
   /** One pass of the dispatcher over the deliveries that are due. */
   runOnce(): Promise<void>;
@@ -17,11 +23,16 @@ export interface TestDispatcher {
  * helper. The dispatcher does not poll: each `runOnce` is one pass, so a test controls when deliveries are
  * attempted. It connects as the worker role; `connectAs: 'owner'` connects as the database owner instead, which
  * lets a test prove the code's own tenant checks without row-level security. `timeoutMs` and `batchSize` default to
- * the production defaults.
+ * the production defaults. `destinations` is the destination policy; the dispatcher of this version has none.
  */
 export async function startDispatcher(
   db: TestDatabase,
-  opts: { connectAs?: 'roles' | 'owner'; timeoutMs?: number; batchSize?: number } = {},
+  opts: {
+    connectAs?: 'roles' | 'owner';
+    timeoutMs?: number;
+    batchSize?: number;
+    destinations?: DestinationOptions;
+  } = {},
 ): Promise<TestDispatcher> {
   const config = { pollIntervalMs: 3_600_000, timeoutMs: opts.timeoutMs ?? 10_000, batchSize: opts.batchSize ?? 20 };
   const pool = new Pool({

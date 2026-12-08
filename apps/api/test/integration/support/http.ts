@@ -8,6 +8,7 @@ import { Pool } from 'pg';
 import { Db } from '../../../src/db';
 import { configureHttp } from '../../../src/http-setup';
 import { WorkerDb } from '../../../src/worker-db';
+import type { DestinationOptions } from './dispatcher';
 import { TEST_WEBHOOK_KEY } from './keys';
 import { TestDatabase, processTimeZone, roleUrl } from './test-db';
 
@@ -35,8 +36,13 @@ export interface TestApi {
 /**
  * Starts the whole API on a random local port against a test database.
  * `logs: true` replaces Nest's testing logger, which drops log and warn lines, with the console logger.
+ * `webhookDestinations` is the webhook destination policy the API runs under; tests run local receivers, so it allows
+ * plain http and local addresses unless a test says otherwise. The API of this version has no such policy.
  */
-export async function startTestApi(db: TestDatabase, opts: { logs?: boolean; connectAs?: 'roles' | 'owner' } = {}): Promise<TestApi> {
+export async function startTestApi(
+  db: TestDatabase,
+  opts: { logs?: boolean; connectAs?: 'roles' | 'owner'; webhookDestinations?: DestinationOptions } = {},
+): Promise<TestApi> {
   // Each API instance gets its own pools, as the application and worker roles; the API closes them on shutdown.
   const options = `-c TimeZone=${processTimeZone()}`;
   // `connectAs: 'owner'` connects both pools as the database owner, a superuser, so row-level security does not
