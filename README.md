@@ -39,7 +39,7 @@ Schema changes are numbered SQL files in `apps/api/migrations`, applied in order
 
 | Method | Path | Purpose |
 |---|---|---|
-| POST | `/v1/events` | `{ events: [{ idempotencyKey, customerId, meter, quantity, occurredAt }] }`; `quantity` is a JSON number with at most 14 integer, 6 fractional and 15 significant digits. `occurredAt` is an RFC 3339 date-time with an explicit offset (`2026-11-30T23:30:00Z`); without one the event is rejected. The batch is applied in one transaction; the answer (200) has one result per event in input order – `accepted`, `duplicate`, or `rejected` with a `reason` – and the counters `accepted`, `duplicates`, `conflicts`, `rejected` |
+| POST | `/v1/events` | `{ events: [{ idempotencyKey, customerId, meter, quantity, occurredAt }] }`; `quantity` is a JSON number with at most 14 integer, 6 fractional and 15 significant digits. `occurredAt` is an RFC 3339 date-time with an explicit offset (`2026-11-30T23:30:00Z`); without one the event is rejected. The batch is applied in one transaction; the answer (200) has one result per event in input order – `accepted`, `duplicate` (the key is already stored with an equal event), `conflict` (the key is already stored with a different event, which is kept), or `rejected` with a `reason` – and the counters `accepted`, `duplicates`, `conflicts`, `rejected` |
 | GET | `/v1/customers`, POST `/v1/customers` | customers |
 | GET | `/v1/customers/:id` | one customer (`id`, `name`) |
 | GET | `/v1/customers/:id/usage?from&to` | usage totals per meter, as decimal strings (`{ "api_calls": "1500" }`) |

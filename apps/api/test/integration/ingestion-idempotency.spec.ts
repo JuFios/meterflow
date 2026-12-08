@@ -52,6 +52,85 @@ describe('ingestion idempotency', () => {
     expect(accepted).toBe(1);
   });
 
+  async function send(events: unknown[]) {
+    const res = await api.request('POST', '/v1/events', { key: DEMO_KEYS.acme, body: { events } });
+    expect(res.status).toBe(200);
+    return res.body;
+  }
+
+  it('treats an equal event written differently as a duplicate', async () => {
+    await send([event('same')]);
+
+    const body = await send([
+      { ...event('same'), customerId: DEMO.acmeCustomer.toUpperCase(), occurredAt: '2026-11-02T12:00:00+02:00' },
+    ]);
+
+    expect(body.results[0]).toMatchObject({ idempotencyKey: 'same', status: 'duplicate' });
+    expect(body).toMatchObject({ accepted: 0, duplicates: 1, conflicts: 0 });
+  });
+
+  it('reports a conflict and keeps the first event when the payload differs', async () => {
+    await send([event('changed')]);
+
+    const body = await send([{ ...event('changed'), quantity: 6 }]);
+
+    expect(body.results[0]).toMatchObject({ idempotencyKey: 'changed', status: 'conflict' });
+    expect(body).toMatchObject({ accepted: 0, duplicates: 0, conflicts: 1 });
+    const { rows } = await db.pool.query<{ quantity: string }>(
+      `SELECT quantity::text FROM usage_events WHERE idempotency_key = 'changed'`,
+    );
+    expect(rows.map((r) => r.quantity)).toEqual(['5.000000']);
+  });
+
+  it('reports in-batch repeats as duplicate or conflict', async () => {
+    const body = await send([event('rep'), event('rep'), { ...event('rep'), meter: 'storage_gb' }]);
+
+    expect(body.results.map((r: { status: string }) => r.status)).toEqual(['accepted', 'duplicate', 'conflict']);
+    expect(await storedCount(db, 'rep')).toBe(1);
+  });
+
+  it('answers a retried batch with duplicates only', async () => {
+    const batch = [event('r1'), event('r2'), event('r3')];
+    expect(await send(batch)).toMatchObject({ accepted: 3, duplicates: 0 });
+
+    const retry = await send(batch);
+
+    expect(retry).toMatchObject({ accepted: 0, duplicates: 3, conflicts: 0, rejected: 0 });
+  });
+
+  it('accepts exactly one of concurrent submissions with different payloads', async () => {
+    const responses = await Promise.all(
+      Array.from({ length: 20 }, (_, i) =>
+        api.request('POST', '/v1/events', {
+          key: DEMO_KEYS.acme,
+          body: { events: [{ ...event('race'), quantity: i + 1 }] },
+        }),
+      ),
+    );
+
+    const statuses = responses.map((res) => res.body.results[0].status).sort();
+    expect(statuses).toEqual(['accepted', ...Array(19).fill('conflict')]);
+    expect(await storedCount(db, 'race')).toBe(1);
+  });
+
+  it('does not deadlock when concurrent batches share keys in opposite order', async () => {
+    for (let round = 0; round < 10; round++) {
+      const keys = Array.from({ length: 50 }, (_, i) => `r${round}-${String(i).padStart(2, '0')}`);
+      const [a, b] = await Promise.all([
+        api.request('POST', '/v1/events', { key: DEMO_KEYS.acme, body: { events: keys.map(event) } }),
+        api.request('POST', '/v1/events', { key: DEMO_KEYS.acme, body: { events: [...keys].reverse().map(event) } }),
+      ]);
+
+      expect([a.status, b.status]).toEqual([200, 200]);
+      expect(a.body.accepted + b.body.accepted).toBe(50);
+      const { rows } = await db.pool.query<{ n: number }>(
+        'SELECT count(*)::int AS n FROM usage_events WHERE idempotency_key LIKE $1',
+        [`r${round}-%`],
+      );
+      expect(rows[0].n).toBe(50);
+    }
+  });
+
   it('refuses a second event with the same idempotency key in the database', async () => {
     const insert = () =>
       db.app.withTenant(DEMO.acme, (q) =>

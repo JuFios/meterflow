@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { DecimalString } from '@meterflow/billing-core';
-import { Db } from './db';
+import { Db, Queryable } from './db';
 import { EventResult, IngestResult, ValidEvent, isValidIdempotencyKey, validateEvent } from './event-validation';
 
 @Injectable()
@@ -33,7 +33,10 @@ export class EventsService {
         );
         const knownIds = new Set(known.rows.map((r) => r.id.toLowerCase()));
 
+        // The first occurrence of a key in the batch is the one to insert; later ones are compared with what is
+        // stored for the key once the insert has run.
         const candidates: { index: number; event: ValidEvent }[] = [];
+        const repeats: { index: number; event: ValidEvent }[] = [];
         const claimed = new Set<string>();
         for (const v of valid) {
           if (!knownIds.has(v.event.customerId)) {
@@ -45,7 +48,7 @@ export class EventsService {
               message: 'unknown customer',
             };
           } else if (claimed.has(v.event.idempotencyKey)) {
-            results[v.index] = { index: v.index, idempotencyKey: v.event.idempotencyKey, status: 'duplicate' };
+            repeats.push(v);
           } else {
             claimed.add(v.event.idempotencyKey);
             candidates.push(v);
@@ -75,11 +78,24 @@ export class EventsService {
           for (const r of inserted.rows) insertedKeys.add(r.idempotency_key);
         }
         for (const c of candidates) {
-          results[c.index] = {
-            index: c.index,
-            idempotencyKey: c.event.idempotencyKey,
-            status: insertedKeys.has(c.event.idempotencyKey) ? 'accepted' : 'duplicate',
-          };
+          if (insertedKeys.has(c.event.idempotencyKey)) {
+            results[c.index] = { index: c.index, idempotencyKey: c.event.idempotencyKey, status: 'accepted' };
+          }
+        }
+
+        const unresolved = [...candidates.filter((c) => !insertedKeys.has(c.event.idempotencyKey)), ...repeats];
+        if (unresolved.length > 0) {
+          const same = await this.compareWithStored(q, tenantId, unresolved);
+          for (const [i, u] of unresolved.entries()) {
+            results[u.index] = same[i]
+              ? { index: u.index, idempotencyKey: u.event.idempotencyKey, status: 'duplicate' }
+              : {
+                  index: u.index,
+                  idempotencyKey: u.event.idempotencyKey,
+                  status: 'conflict',
+                  message: 'idempotency key already used for a different event',
+                };
+          }
         }
       });
     }
@@ -93,6 +109,39 @@ export class EventsService {
       rejected: count('rejected'),
       results: final,
     };
+  }
+
+  /**
+   * For each event, whether it equals the event stored under its key: same customer, meter, numerically equal
+   * quantity and the same instant, compared by Postgres (`1.50` = `1.5`, `+02:00` = `Z` for the same instant).
+   * The stored event is visible here: an insert that skipped a key waited for the row's transaction to commit,
+   * and a row inserted earlier in this transaction is visible to it. Events are never deleted.
+   */
+  private async compareWithStored(
+    q: Queryable,
+    tenantId: string,
+    events: { event: ValidEvent }[],
+  ): Promise<boolean[]> {
+    const { rows } = await q.query<{ ord: string; same: boolean }>(
+      `SELECT i.ord, (e.customer_id = i.c AND e.meter = i.m AND e.quantity = i.q::numeric
+                      AND e.occurred_at = i.t::timestamptz) AS same
+         FROM unnest($2::text[], $3::uuid[], $4::text[], $5::text[], $6::text[]) WITH ORDINALITY AS i (k, c, m, q, t, ord)
+         JOIN usage_events e ON e.tenant_id = $1 AND e.idempotency_key = i.k`,
+      [
+        tenantId,
+        events.map((u) => u.event.idempotencyKey),
+        events.map((u) => u.event.customerId),
+        events.map((u) => u.event.meter),
+        events.map((u) => u.event.quantity),
+        events.map((u) => u.event.occurredAt),
+      ],
+    );
+    const same = new Map(rows.map((r) => [Number(r.ord), r.same]));
+    return events.map((_, i) => {
+      const result = same.get(i + 1);
+      if (result === undefined) throw new Error('an idempotency key that was not inserted has no stored event');
+      return result;
+    });
   }
 
   async usage(tenantId: string, customerId: string, from: Date, to: Date): Promise<Record<string, DecimalString>> {
