@@ -47,3 +47,31 @@ export interface UsageEvent {
   quantity: number;
   occurredAt: string;
 }
+
+export type LineKind = 'base' | 'usage' | 'proration_credit' | 'proration_charge' | 'adjustment';
+
+/** The part of a customer's subscription inside one billing period, already clipped to the period. */
+export interface Segment {
+  plan: Plan;
+  start: Date;
+  end: Date;
+  usage: Record<string, DecimalString>;
+}
+
+export interface DocumentLine {
+  kind: LineKind;
+  description: string;
+  planId: string;
+  segmentStart: Date;
+  segmentEnd: Date;
+  meter: string | null;
+  quantity: DecimalString;
+  amountCents: bigint;
+}
+
+export interface RatedDocument {
+  lines: DocumentLine[];
+  totalCents: bigint;
+  /** Usage of meters a segment's plan does not price: never billed, reported so it is not lost silently. */
+  unpriced: { segmentStart: Date; meter: string; quantity: DecimalString }[];
+}
