@@ -79,6 +79,29 @@ interface MatrixRow {
   check: (ctx: MatrixContext) => Promise<void>;
 }
 
+// Records a late November event for the acme customer and runs November; returns the adjustment id.
+async function createAdjustment(api: TestApi, acme: AcmeIds): Promise<number> {
+  const event = await api.request('POST', '/v1/events', {
+    key: DEMO_KEYS.acme,
+    body: {
+      events: [
+        {
+          idempotencyKey: 'late-adjustment',
+          customerId: acme.customer,
+          meter: 'api_calls',
+          quantity: 5,
+          occurredAt: '2026-11-20T00:00:00Z',
+        },
+      ],
+    },
+  });
+  expect(event.status).toBe(200);
+  const run = await api.request('POST', '/v1/invoices/run', { key: DEMO_KEYS.acme, body: { month: '2026-11' } });
+  expect(run.status).toBeLessThan(300);
+  expect(run.body.adjustmentIds).toHaveLength(1);
+  return run.body.adjustmentIds[0];
+}
+
 const idsOf = (list: unknown): string[] => (list as { id: unknown }[]).map((item) => String(item.id));
 
 interface Receiver {
@@ -107,6 +130,25 @@ async function startReceiver(): Promise<Receiver> {
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
 }
+
+// A UTC midnight two days ahead of the database clock, always beyond the minimum notice of a plan change.
+async function futureMidnight(db: TestDatabase): Promise<string> {
+  const { rows } = await db.pool.query<{ d: Date }>(
+    `SELECT (date_trunc('day', now() AT TIME ZONE 'UTC') + interval '2 days') AT TIME ZONE 'UTC' AS d`,
+  );
+  return rows[0].d.toISOString();
+}
+
+const countSubscriptions = async (db: TestDatabase, tenantId: string): Promise<number> =>
+  (await db.pool.query<{ n: number }>('SELECT count(*)::int AS n FROM subscriptions WHERE tenant_id = $1', [tenantId]))
+    .rows[0].n;
+
+const insertPlan = (db: TestDatabase, tenantId: string, id: string) =>
+  db.pool.query(`INSERT INTO plans (id, tenant_id, definition) VALUES ($1, $2, $3)`, [
+    id,
+    tenantId,
+    JSON.stringify({ id, name: 'Only', baseCents: 1, meters: {} }),
+  ]);
 
 const matrix: MatrixRow[] = [
   {
@@ -142,6 +184,39 @@ const matrix: MatrixRow[] = [
       });
       expect(foreign.status).toBe(404);
       expect(foreign.body).toEqual(missing.body);
+    },
+  },
+  {
+    name: "POST another tenant's invoice void is 404, identical to an unused id",
+    check: async ({ api, acme }) => {
+      const foreign = await api.request('POST', `/v1/invoices/${acme.invoice}/void`, { key: DEMO_KEYS.globex });
+      const missing = await api.request('POST', '/v1/invoices/999999/void', { key: DEMO_KEYS.globex });
+      expect(foreign.status).toBe(404);
+      expect(foreign.body).toEqual(missing.body);
+      const still = await api.request('GET', `/v1/invoices/${acme.invoice}`, { key: DEMO_KEYS.acme });
+      expect(still.body.status).toBe('issued');
+    },
+  },
+  {
+    name: "GET another tenant's adjustment is 404",
+    check: async ({ api, acme }) => {
+      const adjustment = await createAdjustment(api, acme);
+      const foreign = await api.request('GET', `/v1/invoices/${adjustment}`, { key: DEMO_KEYS.globex });
+      const missing = await api.request('GET', '/v1/invoices/999999', { key: DEMO_KEYS.globex });
+      expect(foreign.status).toBe(404);
+      expect(foreign.body).toEqual(missing.body);
+    },
+  },
+  {
+    name: "POST void of another tenant's adjustment is 404 and changes nothing",
+    check: async ({ api, acme }) => {
+      const adjustment = await createAdjustment(api, acme);
+      const foreign = await api.request('POST', `/v1/invoices/${adjustment}/void`, { key: DEMO_KEYS.globex });
+      const missing = await api.request('POST', '/v1/invoices/999999/void', { key: DEMO_KEYS.globex });
+      expect(foreign.status).toBe(404);
+      expect(foreign.body).toEqual(missing.body);
+      const still = await api.request('GET', `/v1/invoices/${adjustment}`, { key: DEMO_KEYS.acme });
+      expect(still.body.status).toBe('issued');
     },
   },
   {
@@ -257,6 +332,89 @@ const matrix: MatrixRow[] = [
         await acmeReceiver.close();
         await globexReceiver.close();
       }
+    },
+  },
+  {
+    name: "GET another tenant's customer subscriptions is 404, identical to an unknown one",
+    check: async ({ api, acme }) => {
+      const foreign = await api.request('GET', `/v1/customers/${acme.customer}/subscriptions`, { key: DEMO_KEYS.globex });
+      const missing = await api.request('GET', `/v1/customers/${randomUUID()}/subscriptions`, { key: DEMO_KEYS.globex });
+      expect(foreign.status).toBe(404);
+      expect(foreign.body).toEqual(missing.body);
+    },
+  },
+  {
+    name: "POST a plan change for another tenant's customer is 404 and writes nothing",
+    check: async ({ api, db, acme }) => {
+      const before = await countSubscriptions(db, DEMO.acme);
+      const effectiveAt = await futureMidnight(db);
+      const foreign = await api.request('POST', `/v1/customers/${acme.customer}/subscription`, {
+        key: DEMO_KEYS.globex,
+        body: { planId: 'growth', effectiveAt },
+      });
+      const missing = await api.request('POST', `/v1/customers/${randomUUID()}/subscription`, {
+        key: DEMO_KEYS.globex,
+        body: { planId: 'growth', effectiveAt },
+      });
+      expect(foreign.status).toBe(404);
+      expect(foreign.body).toEqual(missing.body);
+      expect(await countSubscriptions(db, DEMO.acme)).toBe(before);
+      const ended = await db.pool.query('SELECT 1 FROM subscriptions WHERE tenant_id = $1 AND ended_at IS NOT NULL', [
+        DEMO.acme,
+      ]);
+      expect(ended.rows).toHaveLength(0);
+    },
+  },
+  {
+    name: "POST a cancellation for another tenant's customer is 404 and writes nothing",
+    check: async ({ api, db, acme }) => {
+      const effectiveAt = await futureMidnight(db);
+      const foreign = await api.request('POST', `/v1/customers/${acme.customer}/subscription/cancel`, {
+        key: DEMO_KEYS.globex,
+        body: { effectiveAt },
+      });
+      const missing = await api.request('POST', `/v1/customers/${randomUUID()}/subscription/cancel`, {
+        key: DEMO_KEYS.globex,
+        body: { effectiveAt },
+      });
+      expect(foreign.status).toBe(404);
+      expect(foreign.body).toEqual(missing.body);
+      const ended = await db.pool.query('SELECT 1 FROM subscriptions WHERE tenant_id = $1 AND ended_at IS NOT NULL', [
+        DEMO.acme,
+      ]);
+      expect(ended.rows).toHaveLength(0);
+    },
+  },
+  {
+    name: "POST a plan change with another tenant's plan is 400 unknown plan and writes nothing",
+    check: async ({ api, db, acme }) => {
+      await insertPlan(db, DEMO.globex, 'globex-only');
+      const before = await countSubscriptions(db, DEMO.acme);
+      const res = await api.request('POST', `/v1/customers/${acme.customer}/subscription`, {
+        key: DEMO_KEYS.acme,
+        body: { planId: 'globex-only', effectiveAt: await futureMidnight(db) },
+      });
+      expect(res.status).toBe(400);
+      expect(res.body.message).toBe('unknown plan');
+      expect(await countSubscriptions(db, DEMO.acme)).toBe(before);
+    },
+  },
+  {
+    name: "the plans list of another tenant contains nothing of the owner's",
+    check: async ({ api, db }) => {
+      await insertPlan(db, DEMO.acme, 'acme-only');
+      const res = await api.request('GET', '/v1/plans', { key: DEMO_KEYS.globex });
+      expect(res.status).toBe(200);
+      expect(idsOf(res.body)).not.toContain('acme-only');
+      expect(res.text).not.toContain('acme-only');
+    },
+  },
+  {
+    name: "the reconciliation of another tenant contains nothing of the owner's",
+    check: async ({ api, acme }) => {
+      const res = await api.request('GET', '/v1/reconciliation?month=2026-11', { key: DEMO_KEYS.globex });
+      expect(res.status).toBe(200);
+      expect(res.text).not.toContain(acme.customer);
     },
   },
   ...[
@@ -402,7 +560,7 @@ describe('row-level security without the code checks', () => {
   it("the starter's unscoped invoice query finds nothing of another tenant", async () => {
     const { rows } = await db.pool.query<{ id: string }>(
       `INSERT INTO invoices (tenant_id, customer_id, period_start, period_end, total_cents, status)
-       VALUES ($1, $2, '2026-11-01T00:00:00Z', '2026-12-01T00:00:00Z', 100, 'final') RETURNING id`,
+       VALUES ($1, $2, '2026-11-01T00:00:00Z', '2026-12-01T00:00:00Z', 100, 'draft') RETURNING id`,
       [DEMO.acme, DEMO.acmeCustomer],
     );
     const invoiceId = rows[0].id;

@@ -60,7 +60,7 @@ describe('migration 0002: exact quantities', () => {
     );
     await db.pool.query(
       `INSERT INTO invoices (id, tenant_id, customer_id, period_start, period_end, total_cents, status)
-       VALUES (1, $1, $2, '2026-11-01T00:00:00Z', '2026-12-01T00:00:00Z', 0, 'open')`,
+       VALUES (1, $1, $2, '2026-11-01T00:00:00Z', '2026-12-01T00:00:00Z', 0, 'final')`,
       [TENANT, CUSTOMER],
     );
     await db.pool.query(

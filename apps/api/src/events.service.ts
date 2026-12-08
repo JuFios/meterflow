@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { DecimalString } from '@meterflow/billing-core';
 import { Db, Queryable } from './db';
+import { lockPeriodsShared } from './period-lock';
 import {
   EventResult,
   IngestResult,
@@ -84,13 +85,15 @@ export class EventsService {
         if (candidates.length > 0) {
           // The unique constraint on (tenant_id, idempotency_key) decides: of any number of racing inserts of one
           // key exactly one stores a row. Rows sorted by key give concurrent batches the same lock order.
-          const inserted = await q.query<{ idempotency_key: string }>(
+          // Billing of a month excludes writers of that month, so the late check below cannot miss an issuing.
+          await lockPeriodsShared(q, tenantId, candidates.map((c) => c.event.occurredAt));
+          const inserted = await q.query<{ idempotency_key: string; customer_id: string; occurred_at: Date }>(
             `INSERT INTO usage_events (tenant_id, idempotency_key, customer_id, meter, quantity, occurred_at)
              SELECT $1, i.k, i.c, i.m, i.q::numeric, i.t::timestamptz
                FROM unnest($2::text[], $3::uuid[], $4::text[], $5::text[], $6::text[]) AS i (k, c, m, q, t)
               ORDER BY i.k
              ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
-             RETURNING idempotency_key`,
+             RETURNING idempotency_key, customer_id, occurred_at`,
             [
               tenantId,
               candidates.map((c) => c.event.idempotencyKey),
@@ -101,6 +104,22 @@ export class EventsService {
             ],
           );
           for (const r of inserted.rows) insertedKeys.add(r.idempotency_key);
+          // An event stored for a month whose invoice is already issued is not in that invoice: mark the month.
+          // Only stored events mark; duplicates and conflicts insert nothing, so they never do. Marks are inserted
+          // in key order: two batches inserting the same new marks wait for each other's row, so they must agree on it.
+          if (inserted.rows.length > 0) {
+            await q.query(
+              `INSERT INTO late_periods (tenant_id, customer_id, period_start)
+               SELECT DISTINCT $1::uuid, r.c, date_trunc('month', r.t AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'
+                 FROM unnest($2::uuid[], $3::timestamptz[]) AS r (c, t)
+                WHERE EXISTS (SELECT 1 FROM invoices i WHERE i.tenant_id = $1 AND i.customer_id = r.c
+                                AND i.period_start = date_trunc('month', r.t AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'
+                                AND i.kind = 'regular' AND i.status = 'issued')
+                ORDER BY 2, 3
+               ON CONFLICT DO NOTHING`,
+              [tenantId, inserted.rows.map((r) => r.customer_id), inserted.rows.map((r) => r.occurred_at)],
+            );
+          }
         }
         for (const c of candidates) {
           if (insertedKeys.has(c.event.idempotencyKey)) {
@@ -139,9 +158,11 @@ export class EventsService {
   /**
    * For each event, the first reason it cannot be billed, or null when it can: unknown customer, an occurredAt more
    * than the tolerance ahead of the database clock (one clock for all API instances), no subscription active at
-   * occurredAt (half-open), or a meter that is not in the plan of such a subscription.
-   *
-   * The subscriptions schema changes with the invoice lifecycle work, and this query moves with it.
+   * occurredAt (half-open), or a meter that is not in the plan of such a subscription. The API changes subscriptions
+   * only from a midnight more than the same tolerance ahead, so a change does not reach the instant of an event it
+   * accepts. Both checks read `now()`, the start of their own transaction: an ingestion that starts while a change is
+   * still in progress, about five minutes before its midnight, can classify an event right after that midnight
+   * against the old subscription. The window is the duration of the change transaction.
    */
   private async classify(
     q: Queryable,
@@ -227,25 +248,34 @@ export class EventsService {
    * Whole UTC days are read from the daily aggregates; only the partial days at either end scan raw events.
    */
   async usage(tenantId: string, customerId: string, from: string, to: string): Promise<Record<string, DecimalString>> {
+    return this.db.withTenant(tenantId, (q) => this.usageIn(q, tenantId, customerId, from, to));
+  }
+
+  /** Same as `usage`, but runs inside the caller's transaction. */
+  async usageIn(
+    q: Queryable,
+    tenantId: string,
+    customerId: string,
+    from: string,
+    to: string,
+  ): Promise<Record<string, DecimalString>> {
     // The bounds depend only on parameters, so Postgres computes them while planning and drops an empty edge:
     // a range from midnight to midnight reads no raw events at all.
-    const { rows } = await this.db.withTenant(tenantId, (q) =>
-      q.query<{ meter: string; quantity: string }>(
-        `SELECT meter, trim_scale(sum(quantity))::text AS quantity FROM (
-           SELECT d.meter, d.quantity FROM usage_daily d
-            WHERE d.tenant_id = $1 AND d.customer_id = $2 AND d.day >= ${FIRST_DAY} AND d.day < ${LAST_DAY}
-           UNION ALL
-           SELECT e.meter, e.quantity FROM usage_events e
-            WHERE e.tenant_id = $1 AND e.customer_id = $2
-              AND ((${FIRST_DAY} >= ${LAST_DAY} AND e.occurred_at >= $3 AND e.occurred_at < $4)
-                OR (${FIRST_DAY} < ${LAST_DAY} AND $3 < ${DAYS_START}
-                    AND e.occurred_at >= $3 AND e.occurred_at < ${DAYS_START})
-                OR (${FIRST_DAY} < ${LAST_DAY} AND ${DAYS_END} < $4
-                    AND e.occurred_at >= ${DAYS_END} AND e.occurred_at < $4))
-         ) u
-         GROUP BY meter`,
-        [tenantId, customerId, from, to],
-      ),
+    const { rows } = await q.query<{ meter: string; quantity: string }>(
+      `SELECT meter, trim_scale(sum(quantity))::text AS quantity FROM (
+         SELECT d.meter, d.quantity FROM usage_daily d
+          WHERE d.tenant_id = $1 AND d.customer_id = $2 AND d.day >= ${FIRST_DAY} AND d.day < ${LAST_DAY}
+         UNION ALL
+         SELECT e.meter, e.quantity FROM usage_events e
+          WHERE e.tenant_id = $1 AND e.customer_id = $2
+            AND ((${FIRST_DAY} >= ${LAST_DAY} AND e.occurred_at >= $3 AND e.occurred_at < $4)
+              OR (${FIRST_DAY} < ${LAST_DAY} AND $3 < ${DAYS_START}
+                  AND e.occurred_at >= $3 AND e.occurred_at < ${DAYS_START})
+              OR (${FIRST_DAY} < ${LAST_DAY} AND ${DAYS_END} < $4
+                  AND e.occurred_at >= ${DAYS_END} AND e.occurred_at < $4))
+       ) u
+       GROUP BY meter`,
+      [tenantId, customerId, from, to],
     );
     return Object.fromEntries(rows.map((r) => [r.meter, r.quantity]));
   }

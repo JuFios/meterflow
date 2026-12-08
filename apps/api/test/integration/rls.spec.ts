@@ -16,6 +16,7 @@ const TENANT_TABLES = [
   'usage_daily',
   'invoices',
   'invoice_lines',
+  'late_periods',
   'webhook_endpoints',
   'webhook_secrets',
   'outbox',
@@ -51,11 +52,11 @@ describe('roles and row-level security', () => {
       );
       const inv = await db.pool.query<{ id: string }>(
         `INSERT INTO invoices (tenant_id, customer_id, period_start, period_end, total_cents, status)
-         VALUES ($1, $2, '2026-11-01T00:00:00Z', '2026-12-01T00:00:00Z', 0, 'final') RETURNING id`,
+         VALUES ($1, $2, '2026-11-01T00:00:00Z', '2026-12-01T00:00:00Z', 0, 'draft') RETURNING id`,
         [tenant, customer],
       );
       await db.pool.query(
-        `INSERT INTO invoice_lines (tenant_id, invoice_id, description, quantity, amount_cents) VALUES ($1, $2, 'line', 1, 0)`,
+        `INSERT INTO invoice_lines (tenant_id, invoice_id, kind, description, quantity, amount_cents) VALUES ($1, $2, 'usage', 'line', 1, 0)`,
         [tenant, inv.rows[0].id],
       );
       const endpoint = await db.pool.query<{ id: string }>(

@@ -74,6 +74,33 @@ async function withAdminClient<T>(fn: (client: Client) => Promise<T>): Promise<T
   }
 }
 
+/**
+ * Waits until no session is connected to the database, for at most `timeoutMs`.
+ * `Pool.end()` resolves once it has asked its idle clients to close, not once their server sessions are gone. A
+ * `DROP DATABASE ... WITH (FORCE)` issued right after it can terminate a session that has not read the client's
+ * goodbye yet; the server then sends that client a 57P01 error, which the ended pool re-emits with no listener.
+ * After the timeout the caller goes on: a session that is still there was leaked by a test.
+ */
+export async function waitForNoConnections(admin: Client, dbName: string, timeoutMs = 5000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const { rows } = await admin.query<{ n: number }>(
+      'SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = $1',
+      [dbName],
+    );
+    if (rows[0].n === 0) return;
+    if (Date.now() >= deadline) {
+      const left = await admin.query(
+        'SELECT pid, usename, state, query FROM pg_stat_activity WHERE datname = $1',
+        [dbName],
+      );
+      console.warn(`${dbName} still has sessions after ${timeoutMs} ms; a test leaked a connection`, left.rows);
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
 function requireRunId(): string {
   const runId = process.env.MF_TEST_RUN_ID;
   if (!runId) {
@@ -119,7 +146,10 @@ export async function createTestDatabase(opts: { migrated?: boolean } = {}): Pro
       await app.close();
       await worker.close();
       await pool.end();
-      await withAdminClient((c) => c.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`));
+      await withAdminClient(async (c) => {
+        await waitForNoConnections(c, name);
+        await c.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+      });
     },
   };
 }
