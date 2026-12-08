@@ -108,6 +108,25 @@ async function startReceiver(): Promise<Receiver> {
   };
 }
 
+// A UTC midnight two days ahead of the database clock, always beyond the minimum notice of a plan change.
+async function futureMidnight(db: TestDatabase): Promise<string> {
+  const { rows } = await db.pool.query<{ d: Date }>(
+    `SELECT (date_trunc('day', now() AT TIME ZONE 'UTC') + interval '2 days') AT TIME ZONE 'UTC' AS d`,
+  );
+  return rows[0].d.toISOString();
+}
+
+const countSubscriptions = async (db: TestDatabase, tenantId: string): Promise<number> =>
+  (await db.pool.query<{ n: number }>('SELECT count(*)::int AS n FROM subscriptions WHERE tenant_id = $1', [tenantId]))
+    .rows[0].n;
+
+const insertPlan = (db: TestDatabase, tenantId: string, id: string) =>
+  db.pool.query(`INSERT INTO plans (id, tenant_id, definition) VALUES ($1, $2, $3)`, [
+    id,
+    tenantId,
+    JSON.stringify({ id, name: 'Only', baseCents: 1, meters: {} }),
+  ]);
+
 const matrix: MatrixRow[] = [
   {
     name: "GET another tenant's customer is 404, identical to an unknown one",
@@ -268,6 +287,81 @@ const matrix: MatrixRow[] = [
         await acmeReceiver.close();
         await globexReceiver.close();
       }
+    },
+  },
+  {
+    name: "GET another tenant's customer subscriptions is 404, identical to an unknown one",
+    check: async ({ api, acme }) => {
+      const foreign = await api.request('GET', `/v1/customers/${acme.customer}/subscriptions`, { key: DEMO_KEYS.globex });
+      const missing = await api.request('GET', `/v1/customers/${randomUUID()}/subscriptions`, { key: DEMO_KEYS.globex });
+      expect(foreign.status).toBe(404);
+      expect(foreign.body).toEqual(missing.body);
+    },
+  },
+  {
+    name: "POST a plan change for another tenant's customer is 404 and writes nothing",
+    check: async ({ api, db, acme }) => {
+      const before = await countSubscriptions(db, DEMO.acme);
+      const effectiveAt = await futureMidnight(db);
+      const foreign = await api.request('POST', `/v1/customers/${acme.customer}/subscription`, {
+        key: DEMO_KEYS.globex,
+        body: { planId: 'growth', effectiveAt },
+      });
+      const missing = await api.request('POST', `/v1/customers/${randomUUID()}/subscription`, {
+        key: DEMO_KEYS.globex,
+        body: { planId: 'growth', effectiveAt },
+      });
+      expect(foreign.status).toBe(404);
+      expect(foreign.body).toEqual(missing.body);
+      expect(await countSubscriptions(db, DEMO.acme)).toBe(before);
+      const ended = await db.pool.query('SELECT 1 FROM subscriptions WHERE tenant_id = $1 AND ended_at IS NOT NULL', [
+        DEMO.acme,
+      ]);
+      expect(ended.rows).toHaveLength(0);
+    },
+  },
+  {
+    name: "POST a cancellation for another tenant's customer is 404 and writes nothing",
+    check: async ({ api, db, acme }) => {
+      const effectiveAt = await futureMidnight(db);
+      const foreign = await api.request('POST', `/v1/customers/${acme.customer}/subscription/cancel`, {
+        key: DEMO_KEYS.globex,
+        body: { effectiveAt },
+      });
+      const missing = await api.request('POST', `/v1/customers/${randomUUID()}/subscription/cancel`, {
+        key: DEMO_KEYS.globex,
+        body: { effectiveAt },
+      });
+      expect(foreign.status).toBe(404);
+      expect(foreign.body).toEqual(missing.body);
+      const ended = await db.pool.query('SELECT 1 FROM subscriptions WHERE tenant_id = $1 AND ended_at IS NOT NULL', [
+        DEMO.acme,
+      ]);
+      expect(ended.rows).toHaveLength(0);
+    },
+  },
+  {
+    name: "POST a plan change with another tenant's plan is 400 unknown plan and writes nothing",
+    check: async ({ api, db, acme }) => {
+      await insertPlan(db, DEMO.globex, 'globex-only');
+      const before = await countSubscriptions(db, DEMO.acme);
+      const res = await api.request('POST', `/v1/customers/${acme.customer}/subscription`, {
+        key: DEMO_KEYS.acme,
+        body: { planId: 'globex-only', effectiveAt: await futureMidnight(db) },
+      });
+      expect(res.status).toBe(400);
+      expect(res.body.message).toBe('unknown plan');
+      expect(await countSubscriptions(db, DEMO.acme)).toBe(before);
+    },
+  },
+  {
+    name: "the plans list of another tenant contains nothing of the owner's",
+    check: async ({ api, db }) => {
+      await insertPlan(db, DEMO.acme, 'acme-only');
+      const res = await api.request('GET', '/v1/plans', { key: DEMO_KEYS.globex });
+      expect(res.status).toBe(200);
+      expect(idsOf(res.body)).not.toContain('acme-only');
+      expect(res.text).not.toContain('acme-only');
     },
   },
   ...[

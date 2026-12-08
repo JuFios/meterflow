@@ -139,9 +139,11 @@ export class EventsService {
   /**
    * For each event, the first reason it cannot be billed, or null when it can: unknown customer, an occurredAt more
    * than the tolerance ahead of the database clock (one clock for all API instances), no subscription active at
-   * occurredAt (half-open), or a meter that is not in the plan of such a subscription.
-   *
-   * The subscriptions schema changes with the invoice lifecycle work, and this query moves with it.
+   * occurredAt (half-open), or a meter that is not in the plan of such a subscription. The API changes subscriptions
+   * only from a midnight more than the same tolerance ahead, so a change does not reach the instant of an event it
+   * accepts. Both checks read `now()`, the start of their own transaction: an ingestion that starts while a change is
+   * still in progress, about five minutes before its midnight, can classify an event right after that midnight
+   * against the old subscription. The window is the duration of the change transaction.
    */
   private async classify(
     q: Queryable,

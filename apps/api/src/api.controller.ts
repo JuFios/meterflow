@@ -23,6 +23,7 @@ import { EventsService } from './events.service';
 import { instantMicros, isInstant } from './instant';
 import { InvoiceService } from './invoice.service';
 import type { TokenBucketLimiter } from './rate-limit';
+import { SubscriptionsService } from './subscriptions.service';
 import { TenantRateLimitGuard } from './tenant-rate-limit.guard';
 import { WebhooksService } from './webhooks.service';
 
@@ -47,6 +48,7 @@ export class ApiController {
     private readonly customersService: CustomersService,
     private readonly events: EventsService,
     private readonly invoices: InvoiceService,
+    private readonly subscriptions: SubscriptionsService,
     private readonly webhooks: WebhooksService,
     private readonly apiKeys: ApiKeysService,
     @Inject(INGEST_LIMITER) private readonly ingestLimiter: TokenBucketLimiter,
@@ -90,6 +92,32 @@ export class ApiController {
       throw new BadRequestException('from and to must be RFC 3339 instants with an offset, from < to');
     }
     return this.events.usage(req.tenantId, id, from, to);
+  }
+
+  @Get('plans')
+  plans(@Req() req: TenantRequest) {
+    return this.subscriptions.listPlans(req.tenantId);
+  }
+
+  @Get('customers/:id/subscriptions')
+  async listSubscriptions(@Req() req: TenantRequest, @Param('id') id: string) {
+    return this.subscriptions.list(req.tenantId, id);
+  }
+
+  @Post('customers/:id/subscription')
+  @HttpCode(200)
+  async changeSubscription(
+    @Req() req: TenantRequest,
+    @Param('id') id: string,
+    @Body() body: { planId?: unknown; effectiveAt?: unknown },
+  ) {
+    return this.subscriptions.change(req.tenantId, id, body?.planId, body?.effectiveAt);
+  }
+
+  @Post('customers/:id/subscription/cancel')
+  @HttpCode(200)
+  async cancelSubscription(@Req() req: TenantRequest, @Param('id') id: string, @Body() body: { effectiveAt?: unknown }) {
+    return this.subscriptions.cancel(req.tenantId, id, body?.effectiveAt);
   }
 
   @Post('invoices/run')

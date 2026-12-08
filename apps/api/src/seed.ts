@@ -31,6 +31,16 @@ const STARTER: Plan = {
   },
 };
 
+const GROWTH: Plan = {
+  id: 'growth',
+  name: 'Growth',
+  baseCents: 9900,
+  meters: {
+    api_calls: { model: 'per_unit', unitPrice: '0.001' },
+    storage_gb: { model: 'per_unit', unitPrice: '0.02' },
+  },
+};
+
 export async function seedDemo(pool: Pool): Promise<void> {
   await pool.query(`INSERT INTO tenants (id, name) VALUES ($1, 'Acme'), ($2, 'Globex') ON CONFLICT DO NOTHING`, [
     DEMO.acme,
@@ -47,10 +57,13 @@ export async function seedDemo(pool: Pool): Promise<void> {
     );
   }
   for (const t of [DEMO.acme, DEMO.globex]) {
-    await pool.query(`INSERT INTO plans (id, tenant_id, definition) VALUES ('starter', $1, $2) ON CONFLICT DO NOTHING`, [
-      t,
-      JSON.stringify(STARTER),
-    ]);
+    for (const plan of [STARTER, GROWTH]) {
+      await pool.query(`INSERT INTO plans (id, tenant_id, definition) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, [
+        plan.id,
+        t,
+        JSON.stringify(plan),
+      ]);
+    }
   }
   await pool.query(
     `INSERT INTO customers (id, tenant_id, name) VALUES ($1, $2, 'Acme Rockets'), ($3, $4, 'Globex Labs') ON CONFLICT DO NOTHING`,
