@@ -1,9 +1,12 @@
+import { Logger } from '@nestjs/common';
 import { DEMO, seedDemo } from '../../src/seed';
 import { TestDispatcher, startDispatcher } from './support/dispatcher';
 import { TestApi, startTestApi } from './support/http';
 import { DEMO_KEYS } from './support/keys';
 import { Receiver, ReceiverStep, startReceiver } from './support/receiver';
 import { TestDatabase, createTestDatabase } from './support/test-db';
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 describe('webhook delivery', () => {
   let db: TestDatabase;
@@ -30,8 +33,8 @@ describe('webhook delivery', () => {
     return started;
   }
 
-  async function dispatcher(): Promise<TestDispatcher> {
-    const started = await startDispatcher(db);
+  async function dispatcher(opts?: Parameters<typeof startDispatcher>[1]): Promise<TestDispatcher> {
+    const started = await startDispatcher(db, opts);
     dispatchers.push(started);
     return started;
   }
@@ -204,6 +207,147 @@ describe('webhook delivery', () => {
 
       expect(hook.received).toHaveLength(2);
       expect(hook.received[0].body).not.toBe(hook.received[1].body);
+    });
+
+    it('three dispatchers deliver each message to each endpoint exactly once', async () => {
+      const script = Array.from({ length: 40 }, (_, i) => ({ delayMs: (i * 7) % 50 }));
+      const hooks = [await receiver(script), await receiver(script)];
+      for (const hook of hooks) await addEndpoint(hook.url);
+      for (let n = 1; n <= 40; n++) await queueMessage(n);
+      const dispatchers3 = [
+        await dispatcher({ batchSize: 5 }),
+        await dispatcher({ batchSize: 5 }),
+        await dispatcher({ batchSize: 5 }),
+      ];
+
+      const drain = async (d: TestDispatcher): Promise<void> => {
+        for (let i = 0; i < 100; i++) {
+          await d.runOnce();
+          const { rowCount } = await db.pool.query("SELECT 1 FROM webhook_deliveries WHERE status = 'pending'");
+          if (rowCount === 0) return;
+          // Deliveries another dispatcher is sending stay pending; give it time instead of spinning.
+          await sleep(20);
+        }
+        throw new Error('deliveries are still pending after 100 passes');
+      };
+      await Promise.all(dispatchers3.map(drain));
+
+      for (const hook of hooks) {
+        expect(hook.received).toHaveLength(40);
+        const ids = hook.received.map((r) => (JSON.parse(r.body) as { id: string }).id);
+        expect(new Set(ids).size).toBe(40);
+      }
+      const { rows } = await db.pool.query<{ status: string; attempts: number; n: string }>(
+        'SELECT status, attempts, count(*) AS n FROM webhook_deliveries GROUP BY status, attempts',
+      );
+      expect(rows).toEqual([{ status: 'succeeded', attempts: 1, n: '80' }]);
+    });
+
+    it('a claimed delivery is not claimed again while its lease is valid', async () => {
+      const hook = await receiver([{ hold: true }]);
+      await addEndpoint(hook.url);
+      await queueMessage();
+      const first = await dispatcher();
+      const second = await dispatcher();
+
+      const slow = first.runOnce();
+      await hook.waitFor(1);
+      await second.runOnce();
+
+      expect(hook.received).toHaveLength(1);
+      const { rows } = await db.pool.query<{ attempts: number; lease_token: string | null; left: number }>(
+        `SELECT attempts, lease_token, extract(epoch FROM lease_expires_at - now())::float8 AS left
+           FROM webhook_deliveries`,
+      );
+      expect(rows).toHaveLength(1);
+      expect(rows[0].attempts).toBe(1);
+      expect(rows[0].lease_token).not.toBeNull();
+      expect(rows[0].left).toBeGreaterThan(50);
+      expect(rows[0].left).toBeLessThan(61);
+
+      hook.releaseAll();
+      await slow;
+      const done = await db.pool.query('SELECT status FROM webhook_deliveries');
+      expect(done.rows).toEqual([{ status: 'succeeded' }]);
+    });
+
+    it('a dispatcher whose lease expired cannot overwrite the newer result', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      try {
+        const hook = await receiver([{ hold: true, status: 500 }, { status: 200 }]);
+        await addEndpoint(hook.url);
+        await queueMessage();
+        const first = await dispatcher();
+        const second = await dispatcher();
+
+        const stalled = first.runOnce();
+        await hook.waitFor(1);
+        await db.pool.query("UPDATE webhook_deliveries SET lease_expires_at = now() - interval '1 second'");
+        await second.runOnce();
+
+        const newer = await db.pool.query('SELECT status, http_status FROM webhook_deliveries');
+        expect(newer.rows).toEqual([{ status: 'succeeded', http_status: 200 }]);
+
+        hook.releaseAll();
+        await stalled;
+
+        const { rows } = await db.pool.query(
+          'SELECT status, http_status, last_error, attempts FROM webhook_deliveries',
+        );
+        expect(rows).toEqual([{ status: 'succeeded', http_status: 200, last_error: null, attempts: 2 }]);
+        expect(hook.received).toHaveLength(2);
+        expect(hook.received[1].body).toBe(hook.received[0].body);
+        expect(warn.mock.calls.some((call) => String(call[0]).includes('lease expired'))).toBe(true);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('gives up on a receiver that does not answer within the deadline', async () => {
+      const hook = await receiver([{ hold: true }]);
+      await addEndpoint(hook.url);
+      await queueMessage();
+      const d = await dispatcher({ timeoutMs: 500 });
+
+      const pass = d.runOnce().then(() => 'finished');
+      const outcome = await Promise.race([pass, sleep(3000).then(() => 'still waiting')]);
+      await pass;
+
+      expect(outcome).toBe('finished');
+      const { rows } = await db.pool.query('SELECT status, attempts, last_error, http_status FROM webhook_deliveries');
+      expect(rows).toEqual([{ status: 'pending', attempts: 1, last_error: 'timeout', http_status: null }]);
+    });
+
+    it('does not wait for the body of an answer', async () => {
+      const hook = await receiver([{ trickle: true }]);
+      await addEndpoint(hook.url);
+      await queueMessage();
+      const d = await dispatcher({ timeoutMs: 1000 });
+
+      const started = Date.now();
+      await d.runOnce();
+      const elapsed = Date.now() - started;
+
+      expect(elapsed).toBeLessThan(2000);
+      const { rows } = await db.pool.query('SELECT status FROM webhook_deliveries');
+      expect(rows).toEqual([{ status: 'succeeded' }]);
+    });
+
+    it('accepts a large answer without storing it', async () => {
+      const hook = await receiver([{ bodyBytes: 5_000_000 }]);
+      await addEndpoint(hook.url);
+      await queueMessage();
+      const d = await dispatcher();
+
+      await d.runOnce();
+
+      const { rows } = await db.pool.query<{ status: string; last_error: string | null; size: number }>(
+        "SELECT status, last_error, octet_length(coalesce(last_error, '')) AS size FROM webhook_deliveries",
+      );
+      expect(rows).toHaveLength(1);
+      expect(rows[0].status).toBe('succeeded');
+      expect(rows[0].last_error).toBeNull();
+      expect(rows[0].size).toBeLessThan(1024);
     });
   });
 });

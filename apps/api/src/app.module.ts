@@ -8,6 +8,7 @@ import {
   TENANT_LIMITER,
   WEBHOOK_DELIVERY_CONFIG,
   WEBHOOK_SECRET_KEY,
+  WebhookDeliveryConfig,
   loadIngestLimits,
   loadTenantLimits,
   loadWebhookDeliveryConfig,
@@ -37,7 +38,11 @@ class HealthController {
   controllers: [ApiController, HealthController],
   providers: [
     { provide: Db, useFactory: () => Db.connect() },
-    { provide: WorkerDb, useFactory: () => WorkerDb.connect() },
+    {
+      provide: WorkerDb,
+      useFactory: (config: WebhookDeliveryConfig) => WorkerDb.connect(config.batchSize + 2),
+      inject: [WEBHOOK_DELIVERY_CONFIG],
+    },
     { provide: WEBHOOK_SECRET_KEY, useFactory: () => loadWebhookSecretKey() },
     { provide: WEBHOOK_DELIVERY_CONFIG, useFactory: () => loadWebhookDeliveryConfig() },
     { provide: INGEST_LIMITER, useFactory: () => new TokenBucketLimiter(loadIngestLimits()) },

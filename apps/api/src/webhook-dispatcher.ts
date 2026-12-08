@@ -5,11 +5,16 @@ import { openSecret, webhookSecretAad } from './secret-box';
 import { retryDelaySeconds } from './webhook-retry';
 import { WorkerDb } from './worker-db';
 
-interface DueDelivery {
+/** How long a claimed delivery belongs to the dispatcher that claimed it. Longer than any attempt may take. */
+export const LEASE_SECONDS = 60;
+
+interface ClaimedDelivery {
   id: string;
   tenant_id: string;
   endpoint_id: string;
+  /** Attempts including the one just claimed. */
   attempts: number;
+  lease_token: string;
   outbox_id: string;
   type: string;
   payload: unknown;
@@ -22,7 +27,7 @@ interface EndpointRow {
   auth_tag: Buffer;
 }
 
-type FailureCode = 'http_status' | 'connection_failed' | 'secret_unavailable';
+type FailureCode = 'http_status' | 'timeout' | 'connection_failed' | 'secret_unavailable';
 
 type Outcome = { ok: true; httpStatus: number } | { ok: false; code: FailureCode; httpStatus: number | null };
 
@@ -30,11 +35,18 @@ type Outcome = { ok: true; httpStatus: number } | { ok: false; code: FailureCode
  * Sends the webhook messages. A delivery counts as delivered only after the receiver answered 2xx; any other
  * outcome is recorded and the delivery is retried later with backoff. Each endpoint has its own delivery of a
  * message, so one failing receiver never makes another receive the message again.
+ *
+ * Any number of dispatchers may run, in one process or in several. Each pass claims a batch of due deliveries with a
+ * lease (`claim`), sends them outside any transaction, each within a deadline, and records each result only if it
+ * still holds the lease (`record`). A delivery is therefore sent by one dispatcher at a time; it is sent again only
+ * after its lease expired, when the dispatcher holding it stalled or died before recording a result.
  */
 @Injectable()
 export class WebhookDispatcher implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(WebhookDispatcher.name);
   private timer?: NodeJS.Timeout;
+  private running?: Promise<unknown>;
+  private stopped = false;
 
   constructor(
     private readonly workerDb: WorkerDb,
@@ -42,35 +54,75 @@ export class WebhookDispatcher implements OnModuleInit, OnModuleDestroy {
     @Inject(WEBHOOK_DELIVERY_CONFIG) private readonly config: WebhookDeliveryConfig,
   ) {}
 
+  /** Runs a pass, then waits `pollIntervalMs` after it finished before the next one: passes never overlap. */
   onModuleInit(): void {
-    this.timer = setInterval(
-      () => void this.dispatchOnce().catch((e: Error) => this.logger.error(e.message)),
-      this.config.pollIntervalMs,
-    );
+    const tick = (): void => {
+      this.running = this.dispatchOnce()
+        .catch((e: Error) => this.logger.error(`dispatch failed: ${e.message}`))
+        .finally(() => {
+          this.running = undefined;
+          if (!this.stopped) this.timer = setTimeout(tick, this.config.pollIntervalMs);
+        });
+    };
+    this.timer = setTimeout(tick, this.config.pollIntervalMs);
   }
 
-  onModuleDestroy(): void {
-    if (this.timer) clearInterval(this.timer);
+  /** Stops scheduling passes and waits for the running one, so its results are recorded before the pool closes. */
+  async onModuleDestroy(): Promise<void> {
+    this.stopped = true;
+    if (this.timer) clearTimeout(this.timer);
+    await this.running;
   }
 
-  /** Handles the deliveries that are due, one after another; returns how many it handled. */
+  /** Claims the deliveries that are due, sends them at once and records each result; returns how many it claimed. */
   async dispatchOnce(): Promise<number> {
-    const { rows } = await this.workerDb.queue<DueDelivery>(
-      `SELECT d.id, d.tenant_id, d.endpoint_id, d.attempts, o.id AS outbox_id, o.type, o.payload
-         FROM webhook_deliveries d
-         JOIN outbox o ON o.tenant_id = d.tenant_id AND o.id = d.outbox_id
-        WHERE d.status = 'pending' AND d.next_attempt_at <= now()
-        ORDER BY d.next_attempt_at, d.id
-        LIMIT 50`,
-    );
-    for (const delivery of rows) {
-      const outcome = await this.send(delivery);
-      await this.record(delivery, outcome);
+    const claimed = await this.claim();
+    const results = await Promise.allSettled(claimed.map((d) => this.attempt(d)));
+    for (const [i, result] of results.entries()) {
+      if (result.status === 'rejected') {
+        this.logger.error(`delivery ${claimed[i].id}: ${(result.reason as Error).message}`);
+      }
     }
-    return rows.length;
+    return claimed.length;
   }
 
-  private async send(delivery: DueDelivery): Promise<Outcome> {
+  /**
+   * One statement, outside any tenant scope: locks up to `batchSize` due deliveries that no valid lease holds,
+   * skipping rows another dispatcher is locking at this moment, and gives each a new lease. The attempt is counted
+   * here, so an attempt whose dispatcher died still counts.
+   */
+  private async claim(): Promise<ClaimedDelivery[]> {
+    const { rows } = await this.workerDb.queue<ClaimedDelivery>(
+      `WITH due AS (
+         SELECT id FROM webhook_deliveries
+          WHERE status = 'pending' AND next_attempt_at <= now()
+            AND (lease_expires_at IS NULL OR lease_expires_at <= now())
+          ORDER BY next_attempt_at, id
+          LIMIT $1
+          FOR UPDATE SKIP LOCKED
+       ), leased AS (
+         UPDATE webhook_deliveries d
+            SET lease_token = gen_random_uuid(),
+                lease_expires_at = now() + make_interval(secs => $2),
+                attempts = d.attempts + 1
+           FROM due
+          WHERE d.id = due.id
+         RETURNING d.id, d.tenant_id, d.endpoint_id, d.attempts, d.lease_token, d.outbox_id
+       )
+       SELECT l.id, l.tenant_id, l.endpoint_id, l.attempts, l.lease_token, l.outbox_id, o.type, o.payload
+         FROM leased l
+         JOIN outbox o ON o.tenant_id = l.tenant_id AND o.id = l.outbox_id`,
+      [this.config.batchSize, LEASE_SECONDS],
+    );
+    return rows;
+  }
+
+  private async attempt(delivery: ClaimedDelivery): Promise<void> {
+    const outcome = await this.send(delivery);
+    await this.record(delivery, outcome);
+  }
+
+  private async send(delivery: ClaimedDelivery): Promise<Outcome> {
     const { rows } = await this.workerDb.withTenant(delivery.tenant_id, (q) =>
       q.query<EndpointRow>(
         `SELECT e.url, s.ciphertext, s.nonce, s.auth_tag
@@ -100,42 +152,58 @@ export class WebhookDispatcher implements OnModuleInit, OnModuleDestroy {
 
     const body = JSON.stringify({ id: String(delivery.outbox_id), type: delivery.type, data: delivery.payload });
     try {
+      // The deadline covers connecting and the receiver's status line and headers. The body of the answer is not
+      // read: the status decides, so a receiver that answers slowly or at length cannot hold the attempt.
       const res = await fetch(endpoint.url, {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-meterflow-signature': sign(secret, body) },
         body,
+        signal: AbortSignal.timeout(this.config.timeoutMs),
       });
-      await res.body?.cancel();
+      await res.body?.cancel().catch(() => undefined);
       if (res.status >= 200 && res.status < 300) return { ok: true, httpStatus: res.status };
       return { ok: false, code: 'http_status', httpStatus: res.status };
-    } catch {
-      return { ok: false, code: 'connection_failed', httpStatus: null };
+    } catch (e) {
+      const timedOut = (e as Error).name === 'TimeoutError' || (e as Error).name === 'AbortError';
+      return { ok: false, code: timedOut ? 'timeout' : 'connection_failed', httpStatus: null };
     }
   }
 
-  private async record(delivery: DueDelivery, outcome: Outcome): Promise<void> {
-    if (outcome.ok) {
-      await this.workerDb.withTenant(delivery.tenant_id, (q) =>
-        q.query(
-          `UPDATE webhook_deliveries
-              SET status = 'succeeded', delivered_at = now(), attempts = attempts + 1, http_status = $3, last_error = NULL
-            WHERE tenant_id = $1 AND id = $2 AND status = 'pending'`,
-          [delivery.tenant_id, delivery.id, outcome.httpStatus],
-        ),
-      );
-      return;
-    }
-    const delay = retryDelaySeconds(delivery.attempts + 1);
-    await this.workerDb.withTenant(delivery.tenant_id, (q) =>
-      q.query(
-        `UPDATE webhook_deliveries
-            SET attempts = attempts + 1, http_status = $3, last_error = $4,
-                next_attempt_at = now() + make_interval(secs => $5::int)
-          WHERE tenant_id = $1 AND id = $2 AND status = 'pending'`,
-        [delivery.tenant_id, delivery.id, outcome.httpStatus, outcome.code, delay],
-      ),
+  /**
+   * Writes the result in the delivery's tenant scope, only while this dispatcher still holds the lease. A result
+   * that arrives after the lease expired is dropped: another dispatcher may have claimed the delivery since.
+   */
+  private async record(delivery: ClaimedDelivery, outcome: Outcome): Promise<void> {
+    const result = await this.workerDb.withTenant(delivery.tenant_id, (q) =>
+      outcome.ok
+        ? q.query(
+            `UPDATE webhook_deliveries
+                SET status = 'succeeded', delivered_at = now(), http_status = $4, last_error = NULL,
+                    lease_token = NULL, lease_expires_at = NULL
+              WHERE tenant_id = $1 AND id = $2 AND lease_token = $3`,
+            [delivery.tenant_id, delivery.id, delivery.lease_token, outcome.httpStatus],
+          )
+        : q.query(
+            `UPDATE webhook_deliveries
+                SET http_status = $4, last_error = $5, next_attempt_at = now() + make_interval(secs => $6),
+                    lease_token = NULL, lease_expires_at = NULL
+              WHERE tenant_id = $1 AND id = $2 AND lease_token = $3`,
+            [
+              delivery.tenant_id,
+              delivery.id,
+              delivery.lease_token,
+              outcome.httpStatus,
+              outcome.code,
+              retryDelaySeconds(delivery.attempts),
+            ],
+          ),
     );
-    const status = outcome.httpStatus === null ? '' : ` (HTTP ${outcome.httpStatus})`;
-    this.logger.warn(`delivery ${delivery.id} to endpoint ${delivery.endpoint_id} failed: ${outcome.code}${status}`);
+    if (result.rowCount === 0) {
+      this.logger.warn(`delivery ${delivery.id}: lease expired before the result was recorded; result dropped`);
+    }
+    if (!outcome.ok) {
+      const status = outcome.httpStatus === null ? '' : ` (HTTP ${outcome.httpStatus})`;
+      this.logger.warn(`delivery ${delivery.id} to endpoint ${delivery.endpoint_id} failed: ${outcome.code}${status}`);
+    }
   }
 }

@@ -13,8 +13,9 @@ export class WorkerDb implements OnModuleDestroy {
 
   constructor(private readonly pool: Pool) {}
 
-  static async connect(): Promise<WorkerDb> {
-    return new WorkerDb(await connectFromEnv('WORKER_DATABASE_URL', 5));
+  /** `poolSize`: one connection per delivery sent at once, plus the claim. */
+  static async connect(poolSize = 5): Promise<WorkerDb> {
+    return new WorkerDb(await connectFromEnv('WORKER_DATABASE_URL', poolSize));
   }
 
   queue<R extends QueryResultRow = QueryResultRow>(text: string, params?: unknown[]): Promise<QueryResult<R>> {

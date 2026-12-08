@@ -57,22 +57,34 @@ export function loadTenantLimits(env: NodeJS.ProcessEnv = process.env): RateLimi
 }
 
 export interface WebhookDeliveryConfig {
+  /** Pause between two passes of the dispatcher. */
   pollIntervalMs: number;
+  /** Deadline of one attempt, from connecting until the receiver's status line and headers arrive. */
+  timeoutMs: number;
+  /** Deliveries one pass claims and sends at once. */
+  batchSize: number;
 }
 
 /** Injection token of the webhook dispatcher's settings. */
 export const WEBHOOK_DELIVERY_CONFIG = Symbol('WEBHOOK_DELIVERY_CONFIG');
 
-const MIN_POLL_INTERVAL_MS = 100;
-const MAX_POLL_INTERVAL_MS = 3_600_000;
-
-/** How often the dispatcher looks for due deliveries: `DISPATCH_INTERVAL_MS`, milliseconds. */
-export function loadWebhookDeliveryConfig(env: NodeJS.ProcessEnv = process.env): WebhookDeliveryConfig {
-  const raw = env.DISPATCH_INTERVAL_MS?.trim();
-  if (raw === undefined || raw === '') return { pollIntervalMs: 2000 };
+function intInRange(env: NodeJS.ProcessEnv, name: string, fallback: number, min: number, max: number): number {
+  const raw = env[name]?.trim();
+  if (raw === undefined || raw === '') return fallback;
   const value = /^\d+$/.test(raw) ? Number(raw) : NaN;
-  if (!(value >= MIN_POLL_INTERVAL_MS && value <= MAX_POLL_INTERVAL_MS)) {
-    throw new Error(`DISPATCH_INTERVAL_MS must be an integer between ${MIN_POLL_INTERVAL_MS} and ${MAX_POLL_INTERVAL_MS}`);
-  }
-  return { pollIntervalMs: value };
+  if (!(value >= min && value <= max)) throw new Error(`${name} must be an integer between ${min} and ${max}`);
+  return value;
+}
+
+/**
+ * The webhook dispatcher's settings: `DISPATCH_INTERVAL_MS` (pause between passes), `WEBHOOK_TIMEOUT_MS` (deadline
+ * of one attempt) and `WEBHOOK_BATCH_SIZE` (deliveries sent at once). A delivery's lease lasts 60 seconds, so the
+ * deadline is capped well below it.
+ */
+export function loadWebhookDeliveryConfig(env: NodeJS.ProcessEnv = process.env): WebhookDeliveryConfig {
+  return {
+    pollIntervalMs: intInRange(env, 'DISPATCH_INTERVAL_MS', 2000, 100, 3_600_000),
+    timeoutMs: intInRange(env, 'WEBHOOK_TIMEOUT_MS', 10_000, 1000, 30_000),
+    batchSize: intInRange(env, 'WEBHOOK_BATCH_SIZE', 20, 1, 100),
+  };
 }
