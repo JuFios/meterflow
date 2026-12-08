@@ -145,6 +145,17 @@ const matrix: MatrixRow[] = [
     },
   },
   {
+    name: "POST another tenant's invoice void is 404, identical to an unused id",
+    check: async ({ api, acme }) => {
+      const foreign = await api.request('POST', `/v1/invoices/${acme.invoice}/void`, { key: DEMO_KEYS.globex });
+      const missing = await api.request('POST', '/v1/invoices/999999/void', { key: DEMO_KEYS.globex });
+      expect(foreign.status).toBe(404);
+      expect(foreign.body).toEqual(missing.body);
+      const still = await api.request('GET', `/v1/invoices/${acme.invoice}`, { key: DEMO_KEYS.acme });
+      expect(still.body.status).toBe('issued');
+    },
+  },
+  {
     name: "revoking another tenant's API key is 404 and leaves the key working",
     check: async ({ api, db, acme }) => {
       const missingId = randomBytes(8).toString('hex');
@@ -402,7 +413,7 @@ describe('row-level security without the code checks', () => {
   it("the starter's unscoped invoice query finds nothing of another tenant", async () => {
     const { rows } = await db.pool.query<{ id: string }>(
       `INSERT INTO invoices (tenant_id, customer_id, period_start, period_end, total_cents, status)
-       VALUES ($1, $2, '2026-11-01T00:00:00Z', '2026-12-01T00:00:00Z', 100, 'final') RETURNING id`,
+       VALUES ($1, $2, '2026-11-01T00:00:00Z', '2026-12-01T00:00:00Z', 100, 'draft') RETURNING id`,
       [DEMO.acme, DEMO.acmeCustomer],
     );
     const invoiceId = rows[0].id;

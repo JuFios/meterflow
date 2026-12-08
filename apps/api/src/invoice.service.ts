@@ -1,7 +1,18 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { monthPeriod, parsePlan, ratePlan } from '@meterflow/billing-core';
 import { Db } from './db';
 import { EventsService } from './events.service';
+
+export type DocumentStatus = 'draft' | 'issued' | 'void';
+
+export interface RunResult {
+  month: string;
+  invoiceIds: number[];
+  adjustmentIds: number[];
+  results: { customerId: string; invoiceId: number; status: 'draft' | 'issued' | 'already_issued' }[];
+}
+
+const USAGE_PREFIX = 'Usage: ';
 
 @Injectable()
 export class InvoiceService {
@@ -11,71 +22,154 @@ export class InvoiceService {
   ) {}
 
   /**
-   * Generates at most one invoice per subscribed customer and month, e.g. "2026-11". Each customer's invoice, lines
-   * and outbox message are written in one transaction. A customer that already has an invoice for the month keeps
-   * it unchanged. A failure leaves the customers already committed as they are; running again completes the rest.
+   * Bills every subscribed customer for a month, e.g. "2026-11". A month that has not ended yet gets a draft that
+   * every run rebuilds from the usage so far; nothing is announced for a draft. Once the month has ended, the run
+   * issues the draft in the same transaction that writes its lines and its outbox message, and an issued invoice
+   * is never touched again. Whether the month has ended is decided by the database clock.
+   * Each customer is one transaction: a failure leaves the customers already committed as they are, and running
+   * again completes the rest. The database enforces the lifecycle, so no code path can rewrite an issued invoice.
    */
-  async run(tenantId: string, month: string): Promise<{ invoiceIds: number[] }> {
+  async run(tenantId: string, month: string): Promise<RunResult> {
     const period = monthPeriod(month);
-    const { rows: subs } = await this.db.withTenant(tenantId, (q) =>
-      q.query<{ customer_id: string; plan_id: string; definition: unknown }>(
+    const start = period.start.toISOString();
+    const end = period.end.toISOString();
+    const { subs, started, ended } = await this.db.withTenant(tenantId, async (q) => {
+      const found = await q.query<{ customer_id: string; plan_id: string; definition: unknown }>(
         `SELECT s.customer_id, s.plan_id, p.definition
            FROM subscriptions s JOIN plans p ON p.tenant_id = s.tenant_id AND p.id = s.plan_id
           WHERE s.tenant_id = $1 AND s.ended_at IS NULL
           ORDER BY s.customer_id`,
         [tenantId],
-      ),
-    );
+      );
+      const clock = await q.query<{ not_started: boolean; ended: boolean }>(
+        `SELECT now() < $1::timestamptz AS not_started, now() >= $2::timestamptz AS ended`,
+        [start, end],
+      );
+      return { subs: found.rows, started: !clock.rows[0].not_started, ended: clock.rows[0].ended };
+    });
+    if (!started) throw new BadRequestException('month has not started');
     // Check every plan before the first invoice is written, so a broken plan bills nobody.
     const plans = subs.map((sub) => parsePlan(sub.definition));
-    const invoiceIds: number[] = [];
+    const results: RunResult['results'] = [];
     for (const [i, sub] of subs.entries()) {
-      const id = await this.db.withTenant(tenantId, async (q) => {
-        const usage = await this.events.usageIn(
-          q,
-          tenantId,
-          sub.customer_id,
-          period.start.toISOString(),
-          period.end.toISOString(),
-        );
+      const result = await this.db.withTenant(tenantId, async (q) => {
+        const usage = await this.events.usageIn(q, tenantId, sub.customer_id, start, end);
         const rated = ratePlan(plans[i], usage);
-        const inserted = await q.query<{ id: string }>(
+        await q.query(
           `INSERT INTO invoices (tenant_id, customer_id, period_start, period_end, total_cents, status)
-           VALUES ($1, $2, $3, $4, $5, 'final')
-           ON CONFLICT (tenant_id, customer_id, period_start) DO NOTHING
-           RETURNING id`,
-          [tenantId, sub.customer_id, period.start, period.end, rated.totalCents.toString()],
+           VALUES ($1, $2, $3, $4, 0, 'draft')
+           ON CONFLICT (tenant_id, customer_id, period_start) WHERE status <> 'void' DO NOTHING`,
+          [tenantId, sub.customer_id, period.start, period.end],
         );
-        if (inserted.rows.length === 0) {
-          // Another run already billed this customer and month; that invoice stays as it is.
-          const existing = await q.query<{ id: string }>(
-            `SELECT id FROM invoices WHERE tenant_id = $1 AND customer_id = $2 AND period_start = $3`,
-            [tenantId, sub.customer_id, period.start],
-          );
-          return Number(existing.rows[0].id);
+        // The row lock serialises runs of the same customer and month and keeps a concurrent void out.
+        const current = await q.query<{ id: string; status: DocumentStatus }>(
+          `SELECT id, status FROM invoices
+            WHERE tenant_id = $1 AND customer_id = $2 AND period_start = $3 AND status <> 'void' FOR UPDATE`,
+          [tenantId, sub.customer_id, period.start],
+        );
+        // Voided between the insert and the lock by a concurrent request; the next run bills the period again.
+        if (current.rows.length === 0) throw new ConflictException('the invoice changed while billing; run again');
+        const invoiceId = Number(current.rows[0].id);
+        if (current.rows[0].status === 'issued') {
+          return { customerId: sub.customer_id, invoiceId, status: 'already_issued' as const };
         }
-        const invoiceId = Number(inserted.rows[0].id);
-        for (const line of rated.lines) {
+        await q.query(`DELETE FROM invoice_lines WHERE tenant_id = $1 AND invoice_id = $2`, [tenantId, invoiceId]);
+        for (const [n, line] of rated.lines.entries()) {
+          const isBase = n === 0;
           await q.query(
-            `INSERT INTO invoice_lines (tenant_id, invoice_id, description, quantity, amount_cents) VALUES ($1, $2, $3, $4, $5)`,
-            [tenantId, invoiceId, line.description, line.quantity, line.amountCents.toString()],
+            `INSERT INTO invoice_lines
+               (tenant_id, invoice_id, kind, meter, plan_id, segment_start, segment_end, description, quantity, amount_cents)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+            [
+              tenantId,
+              invoiceId,
+              isBase ? 'base' : 'usage',
+              isBase ? null : line.description.slice(USAGE_PREFIX.length),
+              sub.plan_id,
+              period.start,
+              period.end,
+              line.description,
+              line.quantity,
+              line.amountCents.toString(),
+            ],
           );
         }
-        await q.query(`INSERT INTO outbox (tenant_id, type, payload) VALUES ($1, 'invoice.finalized', $2)`, [
+        const total = rated.totalCents.toString();
+        if (!ended) {
+          await q.query(`UPDATE invoices SET total_cents = $3 WHERE tenant_id = $1 AND id = $2`, [
+            tenantId,
+            invoiceId,
+            total,
+          ]);
+          return { customerId: sub.customer_id, invoiceId, status: 'draft' as const };
+        }
+        await q.query(
+          `UPDATE invoices SET total_cents = $3, status = 'issued', issued_at = now() WHERE tenant_id = $1 AND id = $2`,
+          [tenantId, invoiceId, total],
+        );
+        await q.query(`INSERT INTO outbox (tenant_id, type, payload) VALUES ($1, 'invoice.issued', $2)`, [
           tenantId,
-          JSON.stringify({ invoiceId, customerId: sub.customer_id, totalCents: rated.totalCents.toString() }),
+          JSON.stringify({
+            invoiceId,
+            kind: 'regular',
+            customerId: sub.customer_id,
+            periodStart: period.start.toISOString(),
+            totalCents: total,
+          }),
         ]);
-        return invoiceId;
+        return { customerId: sub.customer_id, invoiceId, status: 'issued' as const };
       });
-      invoiceIds.push(id);
+      results.push(result);
     }
-    return { invoiceIds };
+    return { month, invoiceIds: results.map((r) => r.invoiceId), adjustmentIds: [], results };
+  }
+
+  /**
+   * Voids an issued invoice and announces it. Its period is free again, so the next run issues a new invoice.
+   * A draft was never issued and a void invoice is already void; both are refused.
+   */
+  async void(tenantId: string, id: string): Promise<{ id: number; status: 'void'; voidedAdjustmentIds: number[] }> {
+    return this.db.withTenant(tenantId, async (q) => {
+      const found = await q.query<{
+        id: string;
+        status: DocumentStatus;
+        customer_id: string;
+        period_start: Date;
+        total_cents: string;
+      }>(
+        `SELECT id, status, customer_id, period_start, total_cents FROM invoices
+          WHERE tenant_id = $1 AND id = $2 FOR UPDATE`,
+        [tenantId, id],
+      );
+      // Another tenant's invoice is reported exactly like a missing one, so its existence does not leak.
+      if (found.rows.length === 0) throw new NotFoundException();
+      const invoice = found.rows[0];
+      if (invoice.status === 'draft') throw new ConflictException('only an issued invoice can be voided');
+      if (invoice.status === 'void') throw new ConflictException('the invoice is already void');
+      await q.query(`UPDATE invoices SET status = 'void', voided_at = now() WHERE tenant_id = $1 AND id = $2`, [
+        tenantId,
+        id,
+      ]);
+      const invoiceId = Number(invoice.id);
+      await q.query(`INSERT INTO outbox (tenant_id, type, payload) VALUES ($1, 'invoice.voided', $2)`, [
+        tenantId,
+        JSON.stringify({
+          invoiceId,
+          kind: 'regular',
+          customerId: invoice.customer_id,
+          periodStart: invoice.period_start.toISOString(),
+          totalCents: invoice.total_cents,
+          voidedAdjustmentIds: [],
+        }),
+      ]);
+      return { id: invoiceId, status: 'void' as const, voidedAdjustmentIds: [] };
+    });
   }
 
   async list(tenantId: string) {
     const { rows } = await this.db.withTenant(tenantId, (q) =>
       q.query(
-        `SELECT id, customer_id, period_start, period_end, total_cents, status FROM invoices
+        `SELECT id, customer_id, period_start, period_end, total_cents, status, issued_at, voided_at FROM invoices
           WHERE tenant_id = $1 ORDER BY id DESC LIMIT 200`,
         [tenantId],
       ),
@@ -85,15 +179,20 @@ export class InvoiceService {
 
   async get(tenantId: string, id: string) {
     const { rows } = await this.db.withTenant(tenantId, (q) =>
-      q.query(`SELECT * FROM invoices WHERE tenant_id = $1 AND id = $2`, [tenantId, id]),
+      q.query(
+        `SELECT id, customer_id, period_start, period_end, total_cents, status, issued_at, voided_at, created_at
+           FROM invoices WHERE tenant_id = $1 AND id = $2`,
+        [tenantId, id],
+      ),
     );
     // Another tenant's invoice is reported exactly like a missing one, so its existence does not leak.
     if (rows.length === 0) throw new NotFoundException();
     const lines = await this.db.withTenant(tenantId, (q) =>
-      q.query(`SELECT description, quantity, amount_cents FROM invoice_lines WHERE tenant_id = $1 AND invoice_id = $2`, [
-        tenantId,
-        id,
-      ]),
+      q.query(
+        `SELECT kind, description, meter, plan_id, segment_start, segment_end, quantity, amount_cents
+           FROM invoice_lines WHERE tenant_id = $1 AND invoice_id = $2 ORDER BY id`,
+        [tenantId, id],
+      ),
     );
     return { ...rows[0], lines: lines.rows };
   }
