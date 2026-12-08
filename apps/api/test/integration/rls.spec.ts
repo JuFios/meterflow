@@ -17,6 +17,7 @@ const TENANT_TABLES = [
   'invoices',
   'invoice_lines',
   'late_periods',
+  'billing_closes',
   'webhook_endpoints',
   'webhook_secrets',
   'webhook_attempts',

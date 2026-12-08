@@ -1,0 +1,213 @@
+import { Pool } from 'pg';
+import { Db } from '../../src/db';
+import { EventsService } from '../../src/events.service';
+import { InvoiceService } from '../../src/invoice.service';
+import { MonthCloser } from '../../src/month-close';
+import { DEMO, seedDemo } from '../../src/seed';
+import { WorkerDb } from '../../src/worker-db';
+import { TestDatabase, createTestDatabase, processTimeZone, roleUrl } from './support/test-db';
+
+interface Stack {
+  workerDb: WorkerDb;
+  appDb: Db;
+  invoices: InvoiceService;
+  closer: MonthCloser;
+}
+
+describe('month close', () => {
+  let db: TestDatabase;
+  const stacks: Stack[] = [];
+
+  beforeEach(async () => {
+    db = await createTestDatabase();
+    await seedDemo(db.pool);
+    // Each demo customer is subscribed from the start of the month before the database's current month, computed on
+    // the UTC wall clock: subtracting a month from a timestamptz works in the session's time zone and moves the hour
+    // where that zone changes its offset.
+    await db.pool.query(
+      `UPDATE subscriptions
+          SET started_at = (date_trunc('month', now() AT TIME ZONE 'UTC') - interval '1 month') AT TIME ZONE 'UTC'`,
+    );
+  });
+
+  afterEach(async () => {
+    for (const s of stacks.splice(0)) {
+      await s.workerDb.close();
+      await s.appDb.close();
+    }
+    await db?.drop();
+  });
+
+  function stack(delayMinutes = 0): Stack {
+    const options = `-c TimeZone=${processTimeZone()}`;
+    const workerDb = new WorkerDb(new Pool({ connectionString: roleUrl(db.name, 'worker'), options, max: 3 }));
+    const appDb = new Db(new Pool({ connectionString: roleUrl(db.name, 'app'), options, max: 5 }));
+    const invoices = new InvoiceService(appDb, new EventsService(appDb));
+    const closer = new MonthCloser(workerDb, appDb, invoices, {
+      startDelayMs: 3_600_000,
+      intervalMs: 3_600_000,
+      delayMinutes,
+    });
+    const s = { workerDb, appDb, invoices, closer };
+    stacks.push(s);
+    return s;
+  }
+
+  async function previousMonth(): Promise<string> {
+    const { rows } = await db.pool.query<{ month: string }>(
+      `SELECT to_char(date_trunc('month', now() AT TIME ZONE 'UTC') - interval '1 month', 'YYYY-MM') AS month`,
+    );
+    return rows[0].month;
+  }
+
+  const customers = [DEMO.acmeCustomer, DEMO.globexCustomer];
+
+  async function invoicesOf(month: string) {
+    const { rows } = await db.pool.query<{ id: string; customer_id: string; status: string; kind: string }>(
+      `SELECT id, customer_id, status, kind FROM invoices
+        WHERE period_start = $1 AND kind = 'regular' AND status <> 'void' ORDER BY customer_id`,
+      [`${month}-01T00:00:00Z`],
+    );
+    return rows;
+  }
+
+  async function closeRows(month: string): Promise<string[]> {
+    const { rows } = await db.pool.query<{ tenant_id: string }>(
+      'SELECT tenant_id FROM billing_closes WHERE period_start = $1 ORDER BY tenant_id',
+      [`${month}-01T00:00:00Z`],
+    );
+    return rows.map((r) => r.tenant_id);
+  }
+
+  it('closes the last ended month for every tenant', async () => {
+    const month = await previousMonth();
+    const { closer } = stack();
+
+    const result = await closer.tick();
+
+    expect(result.month).toBe(month);
+    expect(result.failed).toEqual([]);
+    expect([...result.closed].sort()).toEqual([DEMO.acme, DEMO.globex]);
+    const issued = await invoicesOf(month);
+    expect(issued.map((i) => i.customer_id).sort()).toEqual([...customers].sort());
+    expect(issued.every((i) => i.status === 'issued')).toBe(true);
+    const outbox = await db.pool.query<{ tenant_id: string }>(`SELECT tenant_id FROM outbox WHERE type = 'invoice.issued'`);
+    expect(outbox.rows.map((r) => r.tenant_id).sort()).toEqual([DEMO.acme, DEMO.globex]);
+    expect(await closeRows(month)).toEqual([DEMO.acme, DEMO.globex]);
+  });
+
+  it('does not run a closed month again', async () => {
+    const { closer, invoices } = stack();
+    await closer.tick();
+    const spy = jest.spyOn(invoices, 'run');
+
+    const result = await closer.tick();
+
+    expect(spy).not.toHaveBeenCalled();
+    expect(result.closed).toEqual([]);
+    expect(result.failed).toEqual([]);
+  });
+
+  it('a failing tenant does not stop the others and is retried', async () => {
+    const month = await previousMonth();
+    const { closer, invoices } = stack();
+    const original = invoices.run.bind(invoices);
+    let failedOnce = false;
+    jest.spyOn(invoices, 'run').mockImplementation(async (tenantId, m, options) => {
+      if (tenantId === DEMO.acme && !failedOnce) {
+        failedOnce = true;
+        throw new Error('simulated failure');
+      }
+      return original(tenantId, m, options);
+    });
+
+    const first = await closer.tick();
+
+    expect(first.failed).toEqual([DEMO.acme]);
+    expect(first.closed).toEqual([DEMO.globex]);
+    expect(await closeRows(month)).toEqual([DEMO.globex]);
+
+    const second = await closer.tick();
+
+    expect(second.failed).toEqual([]);
+    expect(second.closed).toEqual([DEMO.acme]);
+    expect(await closeRows(month)).toEqual([DEMO.acme, DEMO.globex]);
+  });
+
+  it('two workers closing at once issue each invoice once', async () => {
+    const month = await previousMonth();
+    const a = stack();
+    const b = stack();
+
+    const [ra, rb] = await Promise.all([a.closer.tick(), b.closer.tick()]);
+
+    expect(ra.failed).toEqual([]);
+    expect(rb.failed).toEqual([]);
+    const issued = await invoicesOf(month);
+    expect(issued.map((i) => i.customer_id).sort()).toEqual([...customers].sort());
+    const outbox = await db.pool.query<{ invoice_id: string }>(
+      `SELECT payload->>'invoiceId' AS invoice_id FROM outbox WHERE type = 'invoice.issued'`,
+    );
+    expect(outbox.rows).toHaveLength(issued.length);
+    expect(new Set(outbox.rows.map((r) => r.invoice_id)).size).toBe(issued.length);
+    expect(await closeRows(month)).toEqual([DEMO.acme, DEMO.globex]);
+  });
+
+  it('a month billed by hand and then voided is not billed again by the close', async () => {
+    const month = await previousMonth();
+    const { closer, invoices } = stack();
+    const manual = await invoices.run(DEMO.acme, month);
+    const voided = manual.results.find((r) => r.customerId === DEMO.acmeCustomer);
+    expect(voided).toBeDefined();
+    await invoices.void(DEMO.acme, String(voided?.invoiceId));
+
+    const result = await closer.tick();
+
+    expect(result.failed).toEqual([]);
+    const live = await invoicesOf(month);
+    expect(live.map((i) => i.customer_id)).toEqual([DEMO.globexCustomer]);
+    const announced = await db.pool.query(
+      `SELECT 1 FROM outbox WHERE type = 'invoice.issued' AND payload->>'customerId' = $1`,
+      [DEMO.acmeCustomer],
+    );
+    expect(announced.rowCount).toBe(1);
+    expect(await closeRows(month)).toEqual([DEMO.acme, DEMO.globex]);
+  });
+
+  it('the first close runs soon after start, not a full interval later', async () => {
+    const month = await previousMonth();
+    const { closer } = stack();
+    Object.assign(closer, { config: { startDelayMs: 10, intervalMs: 3_600_000, delayMinutes: 0 } });
+
+    closer.onModuleInit();
+    try {
+      const deadline = Date.now() + 10_000;
+      while ((await closeRows(month)).length < 2 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    } finally {
+      await closer.onModuleDestroy();
+    }
+
+    expect(await closeRows(month)).toEqual([DEMO.acme, DEMO.globex]);
+  });
+
+  // A delay one day longer than the current month has run so far reaches back into the previous month, so on any day
+  // the last closable month is the one before it, and the previous month stays open.
+  it('the grace window keeps the month open', async () => {
+    const { rows } = await db.pool.query<{ delay: number; two_back: string }>(
+      `SELECT ceil(extract(epoch FROM now() - (date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')) / 60)::int
+              + 1440 AS delay,
+              to_char(date_trunc('month', now() AT TIME ZONE 'UTC') - interval '2 months', 'YYYY-MM') AS two_back`,
+    );
+    const { closer } = stack(rows[0].delay);
+
+    const result = await closer.tick();
+
+    expect(result.month).toBe(rows[0].two_back);
+    const month = await previousMonth();
+    expect(await closeRows(month)).toEqual([]);
+    expect(await invoicesOf(month)).toEqual([]);
+    expect(await closeRows(rows[0].two_back)).toEqual([DEMO.acme, DEMO.globex]);
+  });
+});

@@ -1,8 +1,11 @@
 import { TestingModule, Test } from '@nestjs/testing';
 import { MODULE_METADATA } from '@nestjs/common/constants';
+import { forwardRef } from '@nestjs/common';
 import { AppModule } from '../../src/app.module';
 import { Pool } from 'pg';
-import { WEBHOOK_DELIVERY_CONFIG, WEBHOOK_SECRET_KEY } from '../../src/config';
+import { MONTH_CLOSE_CONFIG, WEBHOOK_DELIVERY_CONFIG, WEBHOOK_SECRET_KEY } from '../../src/config';
+import { Db } from '../../src/db';
+import { MonthCloser } from '../../src/month-close';
 import { DEMO, seedDemo } from '../../src/seed';
 import { WebhookDispatcher } from '../../src/webhook-dispatcher';
 import { WEBHOOK_DESTINATION_POLICY } from '../../src/webhook-destination';
@@ -15,13 +18,25 @@ import { TestDatabase, createTestDatabase, processTimeZone, roleUrl } from './su
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-/** Every provider class a module and the modules it imports declare. */
+/**
+ * Every provider class or token a module and the modules it imports declare: class modules, dynamic modules
+ * (`{ module, providers }`) and `forwardRef` imports. A provider given as `{ provide, useClass }` counts as both.
+ * An asynchronous import (a Promise) cannot be walked here and fails the walk.
+ */
 function providersOf(module: unknown, seen = new Set<unknown>()): unknown[] {
-  if (seen.has(module)) return [];
+  if (module === undefined || module === null || seen.has(module)) return [];
   seen.add(module);
-  const providers = (Reflect.getMetadata(MODULE_METADATA.PROVIDERS, module as object) ?? []) as unknown[];
-  const imports = (Reflect.getMetadata(MODULE_METADATA.IMPORTS, module as object) ?? []) as unknown[];
-  const own = providers.map((p) => (typeof p === 'function' ? p : (p as { provide?: unknown }).provide));
+  if (module instanceof Promise) throw new Error('an asynchronous module import cannot be checked');
+  type DynamicModule = { module?: unknown; providers?: unknown[]; imports?: unknown[]; forwardRef?: () => unknown };
+  const dynamic: DynamicModule = typeof module === 'object' ? (module as DynamicModule) : {};
+  if (dynamic.forwardRef) return providersOf(dynamic.forwardRef(), seen);
+  const target = typeof module === 'function' ? module : dynamic.module;
+  const metadata = (key: string) => (target ? ((Reflect.getMetadata(key, target as object) ?? []) as unknown[]) : []);
+  const providers = [...metadata(MODULE_METADATA.PROVIDERS), ...(dynamic.providers ?? [])];
+  const imports = [...metadata(MODULE_METADATA.IMPORTS), ...(dynamic.imports ?? [])];
+  const own = providers.flatMap((p) =>
+    typeof p === 'function' ? [p] : [(p as { provide?: unknown }).provide, (p as { useClass?: unknown }).useClass],
+  );
   return [...own, ...imports.flatMap((m) => providersOf(m, seen))];
 }
 
@@ -71,6 +86,18 @@ describe('webhook worker', () => {
           }),
         ),
       )
+      .overrideProvider(Db)
+      .useValue(
+        new Db(
+          new Pool({
+            connectionString: roleUrl(db.name, 'app'),
+            options: `-c TimeZone=${processTimeZone()}`,
+            max: 5,
+          }),
+        ),
+      )
+      .overrideProvider(MONTH_CLOSE_CONFIG)
+      .useValue({ startDelayMs: 3_600_000, intervalMs: 3_600_000, delayMinutes: 60 })
       .overrideProvider(WEBHOOK_SECRET_KEY)
       .useValue(TEST_WEBHOOK_KEY)
       .overrideProvider(WEBHOOK_DELIVERY_CONFIG)
@@ -99,8 +126,19 @@ describe('webhook worker', () => {
   }
 
   it('the API does not deliver webhooks', async () => {
-    expect(providersOf(AppModule)).not.toContain(WebhookDispatcher);
-    expect(providersOf(WorkerModule)).toContain(WebhookDispatcher);
+    // The walk itself finds a provider registered through a dynamic module, a forward reference or a token.
+    expect(providersOf({ imports: [{ module: class Dynamic {}, providers: [WebhookDispatcher] }] })).toContain(
+      WebhookDispatcher,
+    );
+    expect(providersOf({ imports: [forwardRef(() => WorkerModule)] })).toContain(WebhookDispatcher);
+    expect(providersOf({ providers: [{ provide: 'dispatcher', useClass: WebhookDispatcher }] })).toContain(
+      WebhookDispatcher,
+    );
+    expect(() => providersOf({ imports: [Promise.resolve(WorkerModule)] })).toThrow('asynchronous module import');
+    const apiProviders = providersOf(AppModule);
+    expect(apiProviders).not.toContain(WebhookDispatcher);
+    expect(apiProviders).not.toContain(MonthCloser);
+    expect(providersOf(WorkerModule)).toEqual(expect.arrayContaining([WebhookDispatcher, MonthCloser]));
     const hook = await receiver();
     await queueMessage(hook.url);
 
@@ -149,14 +187,18 @@ describe('webhook worker', () => {
   it('the worker refuses to start as a role that bypasses row-level security', async () => {
     const previous = process.env.WORKER_DATABASE_URL;
     process.env.WORKER_DATABASE_URL = db.url;
+    const appDb = new Db(new Pool({ connectionString: roleUrl(db.name, 'app'), max: 1 }));
     try {
       await expect(
         Test.createTestingModule({ imports: [WorkerModule] })
+          .overrideProvider(Db)
+          .useValue(appDb)
           .overrideProvider(WEBHOOK_SECRET_KEY)
           .useValue(TEST_WEBHOOK_KEY)
           .compile(),
       ).rejects.toThrow(/WORKER_DATABASE_URL/);
     } finally {
+      await appDb.close();
       if (previous === undefined) delete process.env.WORKER_DATABASE_URL;
       else process.env.WORKER_DATABASE_URL = previous;
     }

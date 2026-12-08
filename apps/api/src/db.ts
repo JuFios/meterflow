@@ -1,4 +1,4 @@
-import { OnModuleDestroy } from '@nestjs/common';
+import { OnApplicationShutdown } from '@nestjs/common';
 import { Pool, PoolClient } from 'pg';
 
 /** What code running inside a tenant transaction may do: run statements, nothing else. */
@@ -77,7 +77,7 @@ export async function assertRowSecurityApplies(pool: Pool, variable: string): Pr
  * The API's connection, as the application role. Every statement on tenant data runs through `withTenant`;
  * the pool itself is not exposed, so no query can run without a tenant scope.
  */
-export class Db implements OnModuleDestroy {
+export class Db implements OnApplicationShutdown {
   private closed = false;
 
   constructor(private readonly pool: Pool) {}
@@ -112,7 +112,8 @@ export class Db implements OnModuleDestroy {
     await this.pool.end();
   }
 
-  onModuleDestroy(): Promise<void> {
+  /** After every destroy hook, so work that waits there for what is in flight can still finish its queries. */
+  onApplicationShutdown(): Promise<void> {
     return this.close();
   }
 }
