@@ -184,4 +184,26 @@ describe('webhook delivery', () => {
       expect(rows[0].wait).toBeLessThanOrEqual(60);
     });
   });
+
+  describe('competing dispatchers', () => {
+    it('a dispatch that overlaps a slow one does not send a message again', async () => {
+      // The receiver keeps the first request open, so the first pass is still sending when the second one starts,
+      // as with a slow receiver and the next timer tick, or a second dispatcher.
+      const hook = await receiver([{ hold: true }, { status: 200 }]);
+      await addEndpoint(hook.url);
+      await queueMessage(1);
+      await queueMessage(2);
+      const first = await dispatcher();
+      const second = await dispatcher();
+
+      const slow = first.runOnce();
+      await hook.waitFor(1);
+      await second.runOnce();
+      hook.releaseAll();
+      await slow;
+
+      expect(hook.received).toHaveLength(2);
+      expect(hook.received[0].body).not.toBe(hook.received[1].body);
+    });
+  });
 });
