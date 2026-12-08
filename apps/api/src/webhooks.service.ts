@@ -1,9 +1,15 @@
-import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import { BadRequestException, ConflictException, Inject, Injectable } from '@nestjs/common';
 import { randomBytes } from 'crypto';
 import { WEBHOOK_SECRET_KEY } from './config';
 import { Db } from './db';
 import { sealSecret, webhookSecretAad } from './secret-box';
 import { DestinationPolicy, WEBHOOK_DESTINATION_POLICY, checkEndpointUrl } from './webhook-destination';
+
+/**
+ * Endpoints one tenant may have. Every message is sent to each of them, so the number bounds the work one message
+ * makes for the dispatcher and how much one tenant can make the server send.
+ */
+export const MAX_ENDPOINTS_PER_TENANT = 20;
 
 /** How long the previous secret of a rotated endpoint stays valid. */
 export const PREVIOUS_SECRET_HOURS = 24;
@@ -17,12 +23,21 @@ export class WebhooksService {
   ) {}
 
   // The signing secret is generated here and returned only by this call; it is stored encrypted.
-  // The URL is checked against the destination policy and stored in its normal form.
+  // The URL is checked against the destination policy and stored in its normal form. Creations of one tenant wait
+  // for each other on an advisory lock, so concurrent requests cannot together pass the endpoint limit.
   async createEndpoint(tenantId: string, url: unknown) {
     const check = checkEndpointUrl(url, this.policy);
     if (!check.ok) throw new BadRequestException(check.reason);
     const secret = `whsec_${randomBytes(32).toString('base64url')}`;
     const { id, url: storedUrl } = await this.db.withTenant(tenantId, async (q) => {
+      await q.query(`SELECT pg_advisory_xact_lock(hashtextextended('webhook_endpoints/' || $1, 0))`, [tenantId]);
+      const count = await q.query<{ n: number }>(
+        'SELECT count(*)::int AS n FROM webhook_endpoints WHERE tenant_id = $1',
+        [tenantId],
+      );
+      if (count.rows[0].n >= MAX_ENDPOINTS_PER_TENANT) {
+        throw new ConflictException(`a tenant may have at most ${MAX_ENDPOINTS_PER_TENANT} webhook endpoints`);
+      }
       const { rows } = await q.query<{ id: string; url: string }>(
         `INSERT INTO webhook_endpoints (tenant_id, url) VALUES ($1, $2) RETURNING id, url`,
         [tenantId, check.url.href],
