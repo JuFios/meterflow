@@ -3,6 +3,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import type { AddressInfo } from 'net';
 import { WEBHOOK_SECRET_KEY } from '../../../src/config';
+import { WEBHOOK_DESTINATION_POLICY } from '../../../src/webhook-destination';
 import { AppModule } from '../../../src/app.module';
 import { Pool } from 'pg';
 import { Db } from '../../../src/db';
@@ -37,7 +38,7 @@ export interface TestApi {
  * Starts the whole API on a random local port against a test database.
  * `logs: true` replaces Nest's testing logger, which drops log and warn lines, with the console logger.
  * `webhookDestinations` is the webhook destination policy the API runs under; tests run local receivers, so it allows
- * plain http and local addresses unless a test says otherwise. The API of this version has no such policy.
+ * plain http and local addresses unless a test says otherwise.
  */
 export async function startTestApi(
   db: TestDatabase,
@@ -52,7 +53,7 @@ export async function startTestApi(
   const workerDb = () =>
     new WorkerDb(new Pool({ connectionString: owner ? db.url : roleUrl(db.name, 'worker'), options }));
 
-  // The starter dispatcher polls on a timer; keep it from firing while a test runs.
+  // The dispatcher polls on a timer; keep it from firing while a test runs.
   const previousInterval = process.env.DISPATCH_INTERVAL_MS;
   process.env.DISPATCH_INTERVAL_MS = '3600000';
 
@@ -63,7 +64,12 @@ export async function startTestApi(
       .overrideProvider(WorkerDb)
       .useFactory({ factory: workerDb })
       .overrideProvider(WEBHOOK_SECRET_KEY)
-      .useValue(TEST_WEBHOOK_KEY);
+      .useValue(TEST_WEBHOOK_KEY)
+      .overrideProvider(WEBHOOK_DESTINATION_POLICY)
+      .useValue({
+        allowHttp: opts.webhookDestinations?.allowHttp ?? true,
+        allowPrivateAddresses: opts.webhookDestinations?.allowPrivateAddresses ?? true,
+      });
     if (opts.logs) builder.setLogger(new ConsoleLogger());
     const moduleRef = await builder.compile();
     const express = moduleRef.createNestApplication<NestExpressApplication>();

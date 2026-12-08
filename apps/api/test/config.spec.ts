@@ -1,5 +1,11 @@
 import { randomBytes } from 'crypto';
-import { loadIngestLimits, loadTenantLimits, loadWebhookDeliveryConfig, loadWebhookSecretKey } from '../src/config';
+import {
+  loadDestinationPolicy,
+  loadIngestLimits,
+  loadTenantLimits,
+  loadWebhookDeliveryConfig,
+  loadWebhookSecretKey,
+} from '../src/config';
 
 describe('loadWebhookSecretKey', () => {
   it('decodes a base64 key of 32 bytes', () => {
@@ -91,5 +97,36 @@ describe('loadWebhookDeliveryConfig', () => {
 
   it.each(['0', '101', '2.5'])('rejects WEBHOOK_BATCH_SIZE %s', (value) => {
     expect(() => loadWebhookDeliveryConfig({ WEBHOOK_BATCH_SIZE: value })).toThrow('WEBHOOK_BATCH_SIZE');
+  });
+});
+
+describe('loadDestinationPolicy', () => {
+  it('forbids plain http and private addresses by default', () => {
+    expect(loadDestinationPolicy({})).toEqual({ allowHttp: false, allowPrivateAddresses: false });
+    expect(loadDestinationPolicy({ WEBHOOK_ALLOW_HTTP: '', WEBHOOK_ALLOW_PRIVATE_ADDRESSES: '' })).toEqual({
+      allowHttp: false,
+      allowPrivateAddresses: false,
+    });
+  });
+
+  it('reads true and false, ignoring surrounding spaces', () => {
+    expect(loadDestinationPolicy({ WEBHOOK_ALLOW_HTTP: 'true', WEBHOOK_ALLOW_PRIVATE_ADDRESSES: ' false ' })).toEqual({
+      allowHttp: true,
+      allowPrivateAddresses: false,
+    });
+    expect(loadDestinationPolicy({ WEBHOOK_ALLOW_HTTP: ' false ', WEBHOOK_ALLOW_PRIVATE_ADDRESSES: 'true' })).toEqual({
+      allowHttp: false,
+      allowPrivateAddresses: true,
+    });
+  });
+
+  it.each(['1', 'yes', 'TRUE'])('rejects WEBHOOK_ALLOW_HTTP %s', (value) => {
+    expect(() => loadDestinationPolicy({ WEBHOOK_ALLOW_HTTP: value })).toThrow('WEBHOOK_ALLOW_HTTP');
+  });
+
+  it.each(['1', 'yes', 'TRUE'])('rejects WEBHOOK_ALLOW_PRIVATE_ADDRESSES %s', (value) => {
+    expect(() => loadDestinationPolicy({ WEBHOOK_ALLOW_PRIVATE_ADDRESSES: value })).toThrow(
+      'WEBHOOK_ALLOW_PRIVATE_ADDRESSES',
+    );
   });
 });

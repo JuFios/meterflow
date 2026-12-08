@@ -2,7 +2,9 @@ import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nest
 import { sign } from '@meterflow/billing-core';
 import { WEBHOOK_DELIVERY_CONFIG, WEBHOOK_SECRET_KEY, WebhookDeliveryConfig } from './config';
 import { openSecret, webhookSecretAad } from './secret-box';
+import { DestinationPolicy, WEBHOOK_DESTINATION_POLICY, checkEndpointUrl } from './webhook-destination';
 import { retryDelaySeconds } from './webhook-retry';
+import { postWebhook } from './webhook-sender';
 import { WorkerDb } from './worker-db';
 
 /** How long a claimed delivery belongs to the dispatcher that claimed it. Longer than any attempt may take. */
@@ -27,7 +29,14 @@ interface EndpointRow {
   auth_tag: Buffer;
 }
 
-type FailureCode = 'http_status' | 'timeout' | 'connection_failed' | 'secret_unavailable';
+type FailureCode =
+  | 'http_status'
+  | 'timeout'
+  | 'connection_failed'
+  | 'dns_failed'
+  | 'forbidden_destination'
+  | 'invalid_response'
+  | 'secret_unavailable';
 
 type Outcome = { ok: true; httpStatus: number } | { ok: false; code: FailureCode; httpStatus: number | null };
 
@@ -52,6 +61,7 @@ export class WebhookDispatcher implements OnModuleInit, OnModuleDestroy {
     private readonly workerDb: WorkerDb,
     @Inject(WEBHOOK_SECRET_KEY) private readonly key: Buffer,
     @Inject(WEBHOOK_DELIVERY_CONFIG) private readonly config: WebhookDeliveryConfig,
+    @Inject(WEBHOOK_DESTINATION_POLICY) private readonly policy: DestinationPolicy,
   ) {}
 
   /** Runs a pass, then waits `pollIntervalMs` after it finished before the next one: passes never overlap. */
@@ -151,22 +161,21 @@ export class WebhookDispatcher implements OnModuleInit, OnModuleDestroy {
     }
 
     const body = JSON.stringify({ id: String(delivery.outbox_id), type: delivery.type, data: delivery.payload });
-    try {
-      // The deadline covers connecting and the receiver's status line and headers. The body of the answer is not
-      // read: the status decides, so a receiver that answers slowly or at length cannot hold the attempt.
-      const res = await fetch(endpoint.url, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-meterflow-signature': sign(secret, body) },
-        body,
-        signal: AbortSignal.timeout(this.config.timeoutMs),
-      });
-      await res.body?.cancel().catch(() => undefined);
-      if (res.status >= 200 && res.status < 300) return { ok: true, httpStatus: res.status };
-      return { ok: false, code: 'http_status', httpStatus: res.status };
-    } catch (e) {
-      const timedOut = (e as Error).name === 'TimeoutError' || (e as Error).name === 'AbortError';
-      return { ok: false, code: timedOut ? 'timeout' : 'connection_failed', httpStatus: null };
-    }
+    // The stored URL is checked again: it may predate the checks or have been stored under a looser policy.
+    const check = checkEndpointUrl(endpoint.url, this.policy);
+    if (!check.ok) return { ok: false, code: 'forbidden_destination', httpStatus: null };
+    // The deadline covers connecting and the receiver's status line and headers. Redirects are not followed and the
+    // body of the answer is not read: the status decides, so a receiver that answers slowly or at length cannot hold
+    // the attempt.
+    const result = await postWebhook(
+      check.url,
+      { 'content-type': 'application/json', 'x-meterflow-signature': sign(secret, body) },
+      body,
+      { timeoutMs: this.config.timeoutMs, policy: this.policy },
+    );
+    if ('error' in result) return { ok: false, code: result.error, httpStatus: null };
+    if (result.status >= 200 && result.status < 300) return { ok: true, httpStatus: result.status };
+    return { ok: false, code: 'http_status', httpStatus: result.status };
   }
 
   /**

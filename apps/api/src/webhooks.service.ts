@@ -1,23 +1,28 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable } from '@nestjs/common';
 import { randomBytes } from 'crypto';
 import { WEBHOOK_SECRET_KEY } from './config';
 import { Db } from './db';
 import { sealSecret, webhookSecretAad } from './secret-box';
+import { DestinationPolicy, WEBHOOK_DESTINATION_POLICY, checkEndpointUrl } from './webhook-destination';
 
 @Injectable()
 export class WebhooksService {
   constructor(
     private readonly db: Db,
     @Inject(WEBHOOK_SECRET_KEY) private readonly key: Buffer,
+    @Inject(WEBHOOK_DESTINATION_POLICY) private readonly policy: DestinationPolicy,
   ) {}
 
   // The signing secret is generated here and returned only by this call; it is stored encrypted.
-  async createEndpoint(tenantId: string, url: string) {
+  // The URL is checked against the destination policy and stored in its normal form.
+  async createEndpoint(tenantId: string, url: unknown) {
+    const check = checkEndpointUrl(url, this.policy);
+    if (!check.ok) throw new BadRequestException(check.reason);
     const secret = `whsec_${randomBytes(32).toString('base64url')}`;
     const { id, url: storedUrl } = await this.db.withTenant(tenantId, async (q) => {
       const { rows } = await q.query<{ id: string; url: string }>(
         `INSERT INTO webhook_endpoints (tenant_id, url) VALUES ($1, $2) RETURNING id, url`,
-        [tenantId, url],
+        [tenantId, check.url.href],
       );
       const endpoint = rows[0];
       const sealed = sealSecret(secret, this.key, webhookSecretAad(tenantId, String(endpoint.id)));

@@ -15,7 +15,7 @@ describe('WebhookDispatcher scheduling', () => {
       pollIntervalMs: 100,
       timeoutMs: 1000,
       batchSize: 5,
-    });
+    }, { allowHttp: false, allowPrivateAddresses: false });
   });
 
   afterEach(() => {

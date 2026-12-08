@@ -9,6 +9,7 @@ import {
   WEBHOOK_DELIVERY_CONFIG,
   WEBHOOK_SECRET_KEY,
   WebhookDeliveryConfig,
+  loadDestinationPolicy,
   loadIngestLimits,
   loadTenantLimits,
   loadWebhookDeliveryConfig,
@@ -22,6 +23,7 @@ import { ReconciliationService } from './reconciliation.service';
 import { RequestLogMiddleware } from './request-log.middleware';
 import { SubscriptionsService } from './subscriptions.service';
 import { TenantRateLimitGuard } from './tenant-rate-limit.guard';
+import { WEBHOOK_DESTINATION_POLICY } from './webhook-destination';
 import { WebhookDispatcher } from './webhook-dispatcher';
 import { WebhooksService } from './webhooks.service';
 import { WorkerDb } from './worker-db';
@@ -45,6 +47,7 @@ class HealthController {
     },
     { provide: WEBHOOK_SECRET_KEY, useFactory: () => loadWebhookSecretKey() },
     { provide: WEBHOOK_DELIVERY_CONFIG, useFactory: () => loadWebhookDeliveryConfig() },
+    { provide: WEBHOOK_DESTINATION_POLICY, useFactory: () => loadDestinationPolicy() },
     { provide: INGEST_LIMITER, useFactory: () => new TokenBucketLimiter(loadIngestLimits()) },
     { provide: TENANT_LIMITER, useFactory: () => new TokenBucketLimiter(loadTenantLimits()) },
     ApiKeysService,

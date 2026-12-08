@@ -132,5 +132,52 @@ describe('webhook destinations', () => {
       const { rows } = await db.pool.query('SELECT status, http_status FROM webhook_deliveries');
       expect(rows).toEqual([{ status: 'pending', http_status: 302 }]);
     });
+
+    it('does not deliver over http when http is not allowed', async () => {
+      const hook = await receiver([{ status: 200 }]);
+      const client = await api();
+      const created = await client.request('POST', '/v1/webhooks', { key: DEMO_KEYS.acme, body: { url: hook.url } });
+      expect(created.status).toBe(201);
+      await queueMessage();
+      const d = await dispatcher({ allowHttp: false, allowPrivateAddresses: true });
+
+      await d.runOnce();
+
+      expect(hook.received).toHaveLength(0);
+      const { rows } = await db.pool.query('SELECT last_error FROM webhook_deliveries');
+      expect(rows).toEqual([{ last_error: 'forbidden_destination' }]);
+    });
+  });
+
+  describe('URL format', () => {
+    it.each([
+      'http://hooks.example.com/x',
+      'ftp://hooks.example.com/x',
+      'https://user:pass@hooks.example.com/x',
+      'not a url',
+      'https://' + 'a'.repeat(2050),
+    ])('refuses %s', async (url) => {
+      const client = await api({ allowHttp: false, allowPrivateAddresses: false });
+
+      const res = await client.request('POST', '/v1/webhooks', { key: DEMO_KEYS.acme, body: { url } });
+
+      expect(res.status).toBe(400);
+      expect(await endpointCount()).toBe(0);
+      expect(res.text).not.toContain(url);
+    });
+
+    it('stores the URL in its normal form', async () => {
+      const client = await api({ allowHttp: false, allowPrivateAddresses: false });
+
+      const res = await client.request('POST', '/v1/webhooks', {
+        key: DEMO_KEYS.acme,
+        body: { url: 'HTTPS://Hooks.Example.com/x' },
+      });
+
+      expect(res.status).toBe(201);
+      expect(res.body.url).toBe('https://hooks.example.com/x');
+      const { rows } = await db.pool.query('SELECT url FROM webhook_endpoints');
+      expect(rows).toEqual([{ url: 'https://hooks.example.com/x' }]);
+    });
   });
 });

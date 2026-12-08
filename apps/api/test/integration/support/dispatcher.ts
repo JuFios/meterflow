@@ -23,7 +23,7 @@ export interface TestDispatcher {
  * helper. The dispatcher does not poll: each `runOnce` is one pass, so a test controls when deliveries are
  * attempted. It connects as the worker role; `connectAs: 'owner'` connects as the database owner instead, which
  * lets a test prove the code's own tenant checks without row-level security. `timeoutMs` and `batchSize` default to
- * the production defaults. `destinations` is the destination policy; the dispatcher of this version has none.
+ * the production defaults. `destinations` is the destination policy.
  */
 export async function startDispatcher(
   db: TestDatabase,
@@ -41,7 +41,10 @@ export async function startDispatcher(
     max: config.batchSize + 2,
   });
   const workerDb = new WorkerDb(pool);
-  const dispatcher = new WebhookDispatcher(workerDb, TEST_WEBHOOK_KEY, config);
+  const dispatcher = new WebhookDispatcher(workerDb, TEST_WEBHOOK_KEY, config, {
+    allowHttp: opts.destinations?.allowHttp ?? true,
+    allowPrivateAddresses: opts.destinations?.allowPrivateAddresses ?? true,
+  });
   return {
     async runOnce() {
       await dispatcher.dispatchOnce();
