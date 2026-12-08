@@ -3,9 +3,10 @@ import type { Pool, QueryResult, QueryResultRow } from 'pg';
 import { Queryable, connectFromEnv, inTenantTransaction } from './db';
 
 /**
- * The webhook dispatcher's connection, as the worker role. The outbox is a queue across all tenants, so it is
- * read and updated without a tenant scope (the role has permissive policies on `outbox` only). Endpoints and
- * their secrets are read only inside a transaction scoped to the message's tenant.
+ * The webhook dispatcher's connection, as the worker role. The outbox and the deliveries queue hold the messages of
+ * all tenants, so the worker reads the outbox and works the deliveries without a tenant scope (the role has
+ * permissive policies on those two tables only). Endpoints and their secrets are read only inside a transaction
+ * scoped to the delivery's tenant.
  */
 export class WorkerDb implements OnModuleDestroy {
   private closed = false;

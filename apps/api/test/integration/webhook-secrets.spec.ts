@@ -5,9 +5,9 @@ import { createServer, Server } from 'http';
 import type { AddressInfo } from 'net';
 import { AppModule } from '../../src/app.module';
 import { Db } from '../../src/db';
-import { WebhooksService } from '../../src/webhooks.service';
 import { WorkerDb } from '../../src/worker-db';
 import { DEMO, seedDemo } from '../../src/seed';
+import { startDispatcher } from './support/dispatcher';
 import { TestApi, startTestApi } from './support/http';
 import { DEMO_KEYS, TEST_WEBHOOK_KEY } from './support/keys';
 import { TestDatabase, createTestDatabase } from './support/test-db';
@@ -117,7 +117,12 @@ describe('webhook secrets', () => {
     const created = await createEndpoint(url);
     await queueMessage();
 
-    await api.get(WebhooksService).dispatch();
+    const d = await startDispatcher(db);
+    try {
+      await d.runOnce();
+    } finally {
+      await d.close();
+    }
 
     expect(received).toHaveLength(1);
     expect(received[0].signature).toBeDefined();
@@ -133,7 +138,12 @@ describe('webhook secrets', () => {
     await queueMessage();
     const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
 
-    await api.get(WebhooksService).dispatch();
+    const d = await startDispatcher(db);
+    try {
+      await d.runOnce();
+    } finally {
+      await d.close();
+    }
 
     expect(received).toHaveLength(0);
     const lines = warn.mock.calls.map((c) => String(c[0]));

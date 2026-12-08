@@ -55,3 +55,24 @@ export function loadTenantLimits(env: NodeJS.ProcessEnv = process.env): RateLimi
     burst: positiveInt(env, 'TENANT_BURST', 100),
   };
 }
+
+export interface WebhookDeliveryConfig {
+  pollIntervalMs: number;
+}
+
+/** Injection token of the webhook dispatcher's settings. */
+export const WEBHOOK_DELIVERY_CONFIG = Symbol('WEBHOOK_DELIVERY_CONFIG');
+
+const MIN_POLL_INTERVAL_MS = 100;
+const MAX_POLL_INTERVAL_MS = 3_600_000;
+
+/** How often the dispatcher looks for due deliveries: `DISPATCH_INTERVAL_MS`, milliseconds. */
+export function loadWebhookDeliveryConfig(env: NodeJS.ProcessEnv = process.env): WebhookDeliveryConfig {
+  const raw = env.DISPATCH_INTERVAL_MS?.trim();
+  if (raw === undefined || raw === '') return { pollIntervalMs: 2000 };
+  const value = /^\d+$/.test(raw) ? Number(raw) : NaN;
+  if (!(value >= MIN_POLL_INTERVAL_MS && value <= MAX_POLL_INTERVAL_MS)) {
+    throw new Error(`DISPATCH_INTERVAL_MS must be an integer between ${MIN_POLL_INTERVAL_MS} and ${MAX_POLL_INTERVAL_MS}`);
+  }
+  return { pollIntervalMs: value };
+}

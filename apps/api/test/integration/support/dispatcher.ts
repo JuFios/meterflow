@@ -1,6 +1,8 @@
-import { WebhooksService } from '../../../src/webhooks.service';
-import { startTestApi } from './http';
-import type { TestDatabase } from './test-db';
+import { Pool } from 'pg';
+import { WebhookDispatcher } from '../../../src/webhook-dispatcher';
+import { WorkerDb } from '../../../src/worker-db';
+import { TEST_WEBHOOK_KEY } from './keys';
+import { TestDatabase, processTimeZone, roleUrl } from './test-db';
 
 export interface TestDispatcher {
   /** One pass of the dispatcher over the deliveries that are due. */
@@ -12,18 +14,28 @@ export interface TestDispatcher {
 
 /**
  * Starts a webhook dispatcher against a test database. Delivery tests reach the dispatcher only through this
- * helper. This version drives the dispatcher that runs inside the API; it keeps no retry schedule, so
- * `makeRetriesDue` has nothing to move.
+ * helper. The dispatcher does not poll: each `runOnce` is one pass, so a test controls when deliveries are
+ * attempted. It connects as the worker role; `connectAs: 'owner'` connects as the database owner instead, which
+ * lets a test prove the code's own tenant checks without row-level security.
  */
-export async function startDispatcher(db: TestDatabase): Promise<TestDispatcher> {
-  const api = await startTestApi(db);
+export async function startDispatcher(
+  db: TestDatabase,
+  opts: { connectAs?: 'roles' | 'owner' } = {},
+): Promise<TestDispatcher> {
+  const pool = new Pool({
+    connectionString: opts.connectAs === 'owner' ? db.url : roleUrl(db.name, 'worker'),
+    options: `-c TimeZone=${processTimeZone()}`,
+    max: 5,
+  });
+  const workerDb = new WorkerDb(pool);
+  const dispatcher = new WebhookDispatcher(workerDb, TEST_WEBHOOK_KEY, { pollIntervalMs: 3_600_000 });
   return {
     async runOnce() {
-      await api.get(WebhooksService).dispatch();
+      await dispatcher.dispatchOnce();
     },
     async makeRetriesDue() {
-      // No retry schedule to move.
+      await db.pool.query("UPDATE webhook_deliveries SET next_attempt_at = now() WHERE status = 'pending'");
     },
-    close: () => api.close(),
+    close: () => workerDb.close(),
   };
 }

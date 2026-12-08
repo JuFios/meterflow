@@ -3,8 +3,8 @@ import { verify } from '@meterflow/billing-core';
 import { randomBytes, randomUUID } from 'crypto';
 import { createServer } from 'http';
 import type { AddressInfo } from 'net';
-import { WebhooksService } from '../../src/webhooks.service';
 import { DEMO, seedDemo } from '../../src/seed';
+import { startDispatcher } from './support/dispatcher';
 import { TestApi, startTestApi } from './support/http';
 import { DEMO_KEYS } from './support/keys';
 import { TestDatabase, createTestDatabase } from './support/test-db';
@@ -72,6 +72,7 @@ interface MatrixContext {
   api: TestApi;
   db: TestDatabase;
   acme: AcmeIds;
+  connectAs: 'roles' | 'owner';
 }
 
 interface MatrixRow {
@@ -300,7 +301,7 @@ const matrix: MatrixRow[] = [
   },
   {
     name: "the dispatcher delivers a tenant's messages only to that tenant's endpoints",
-    check: async ({ api, db }) => {
+    check: async ({ api, db, connectAs }) => {
       const acmeReceiver = await startReceiver();
       const globexReceiver = await startReceiver();
       try {
@@ -318,7 +319,12 @@ const matrix: MatrixRow[] = [
         ]);
 
         const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
-        await api.get(WebhooksService).dispatch();
+        const d = await startDispatcher(db, { connectAs });
+        try {
+          await d.runOnce();
+        } finally {
+          await d.close();
+        }
 
         // The secrets' associated data would also stop a delivery to another tenant's endpoint; the endpoint
         // must not even be considered, or the code line would rest on the encryption alone.
@@ -498,7 +504,7 @@ describe.each([
   });
 
   it.each(matrix.map((row) => [row.name, row] as const))('%s', async (_name, row) => {
-    await row.check({ api, db, acme });
+    await row.check({ api, db, acme, connectAs });
   });
 
   it('shows the owner its own resources', async () => {

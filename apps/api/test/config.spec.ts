@@ -1,5 +1,5 @@
 import { randomBytes } from 'crypto';
-import { loadIngestLimits, loadTenantLimits, loadWebhookSecretKey } from '../src/config';
+import { loadIngestLimits, loadTenantLimits, loadWebhookDeliveryConfig, loadWebhookSecretKey } from '../src/config';
 
 describe('loadWebhookSecretKey', () => {
   it('decodes a base64 key of 32 bytes', () => {
@@ -57,5 +57,19 @@ describe('rate limit settings', () => {
     const env = { [name]: value };
     const load = name.startsWith('INGEST') ? loadIngestLimits : loadTenantLimits;
     expect(() => load(env)).toThrow(name);
+  });
+});
+
+describe('loadWebhookDeliveryConfig', () => {
+  it('polls every two seconds by default', () => {
+    expect(loadWebhookDeliveryConfig({})).toEqual({ pollIntervalMs: 2000 });
+  });
+
+  it('reads DISPATCH_INTERVAL_MS', () => {
+    expect(loadWebhookDeliveryConfig({ DISPATCH_INTERVAL_MS: '500' })).toEqual({ pollIntervalMs: 500 });
+  });
+
+  it.each(['0', '99', 'abc', '3600001'])('rejects %s', (value) => {
+    expect(() => loadWebhookDeliveryConfig({ DISPATCH_INTERVAL_MS: value })).toThrow('DISPATCH_INTERVAL_MS');
   });
 });

@@ -20,6 +20,7 @@ const TENANT_TABLES = [
   'webhook_endpoints',
   'webhook_secrets',
   'outbox',
+  'webhook_deliveries',
   'api_keys',
 ];
 
@@ -235,16 +236,25 @@ describe('roles and row-level security', () => {
     });
   });
 
-  it("the worker role reads every tenant's outbox but no customer data", async () => {
+  it("the worker role reads every tenant's outbox and deliveries but cannot change the outbox or read customer data", async () => {
     await inTenant(worker, null, async () => {
       const { rows } = await worker.query<{ tenant_id: string }>('SELECT tenant_id FROM outbox');
       const tenants = new Set(rows.map((r) => r.tenant_id));
       expect(tenants.has(DEMO.acme)).toBe(true);
       expect(tenants.has(DEMO.globex)).toBe(true);
-      for (const tenant of [DEMO.acme, DEMO.globex]) {
-        const res = await worker.query('UPDATE outbox SET delivered_at = now() WHERE tenant_id = $1', [tenant]);
-        expect(res.rowCount).toBeGreaterThan(0);
-      }
+    });
+    for (const tenant of [DEMO.acme, DEMO.globex]) {
+      await inTenant(worker, null, async () => {
+        await expect(worker.query('UPDATE outbox SET type = type WHERE tenant_id = $1', [tenant])).rejects.toMatchObject({
+          code: '42501',
+        });
+      });
+    }
+    await inTenant(worker, null, async () => {
+      const { rows } = await worker.query<{ tenant_id: string }>('SELECT tenant_id FROM webhook_deliveries');
+      const tenants = new Set(rows.map((r) => r.tenant_id));
+      expect(tenants.has(DEMO.acme)).toBe(true);
+      expect(tenants.has(DEMO.globex)).toBe(true);
     });
     await inTenant(worker, null, async () => {
       await expect(worker.query('SELECT * FROM customers')).rejects.toMatchObject({ code: '42501' });
