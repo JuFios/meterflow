@@ -227,25 +227,34 @@ export class EventsService {
    * Whole UTC days are read from the daily aggregates; only the partial days at either end scan raw events.
    */
   async usage(tenantId: string, customerId: string, from: string, to: string): Promise<Record<string, DecimalString>> {
+    return this.db.withTenant(tenantId, (q) => this.usageIn(q, tenantId, customerId, from, to));
+  }
+
+  /** Same as `usage`, but runs inside the caller's transaction. */
+  async usageIn(
+    q: Queryable,
+    tenantId: string,
+    customerId: string,
+    from: string,
+    to: string,
+  ): Promise<Record<string, DecimalString>> {
     // The bounds depend only on parameters, so Postgres computes them while planning and drops an empty edge:
     // a range from midnight to midnight reads no raw events at all.
-    const { rows } = await this.db.withTenant(tenantId, (q) =>
-      q.query<{ meter: string; quantity: string }>(
-        `SELECT meter, trim_scale(sum(quantity))::text AS quantity FROM (
-           SELECT d.meter, d.quantity FROM usage_daily d
-            WHERE d.tenant_id = $1 AND d.customer_id = $2 AND d.day >= ${FIRST_DAY} AND d.day < ${LAST_DAY}
-           UNION ALL
-           SELECT e.meter, e.quantity FROM usage_events e
-            WHERE e.tenant_id = $1 AND e.customer_id = $2
-              AND ((${FIRST_DAY} >= ${LAST_DAY} AND e.occurred_at >= $3 AND e.occurred_at < $4)
-                OR (${FIRST_DAY} < ${LAST_DAY} AND $3 < ${DAYS_START}
-                    AND e.occurred_at >= $3 AND e.occurred_at < ${DAYS_START})
-                OR (${FIRST_DAY} < ${LAST_DAY} AND ${DAYS_END} < $4
-                    AND e.occurred_at >= ${DAYS_END} AND e.occurred_at < $4))
-         ) u
-         GROUP BY meter`,
-        [tenantId, customerId, from, to],
-      ),
+    const { rows } = await q.query<{ meter: string; quantity: string }>(
+      `SELECT meter, trim_scale(sum(quantity))::text AS quantity FROM (
+         SELECT d.meter, d.quantity FROM usage_daily d
+          WHERE d.tenant_id = $1 AND d.customer_id = $2 AND d.day >= ${FIRST_DAY} AND d.day < ${LAST_DAY}
+         UNION ALL
+         SELECT e.meter, e.quantity FROM usage_events e
+          WHERE e.tenant_id = $1 AND e.customer_id = $2
+            AND ((${FIRST_DAY} >= ${LAST_DAY} AND e.occurred_at >= $3 AND e.occurred_at < $4)
+              OR (${FIRST_DAY} < ${LAST_DAY} AND $3 < ${DAYS_START}
+                  AND e.occurred_at >= $3 AND e.occurred_at < ${DAYS_START})
+              OR (${FIRST_DAY} < ${LAST_DAY} AND ${DAYS_END} < $4
+                  AND e.occurred_at >= ${DAYS_END} AND e.occurred_at < $4))
+       ) u
+       GROUP BY meter`,
+      [tenantId, customerId, from, to],
     );
     return Object.fromEntries(rows.map((r) => [r.meter, r.quantity]));
   }
