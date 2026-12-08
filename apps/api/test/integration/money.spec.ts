@@ -4,7 +4,7 @@ import { InvoiceService } from '../../src/invoice.service';
 import { DEMO, seedDemo } from '../../src/seed';
 import { TestDatabase, createTestDatabase } from './support/test-db';
 
-const utc = (day: string) => new Date(`${day}T00:00:00Z`);
+const utc = (day: string) => `${day}T00:00:00Z`;
 
 describe('money and quantities', () => {
   let db: TestDatabase;

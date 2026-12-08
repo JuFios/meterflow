@@ -20,6 +20,7 @@ import { ApiKeyGuard, type TenantRequest } from './auth';
 import { INGEST_LIMITER } from './config';
 import { CustomersService } from './customers.service';
 import { EventsService } from './events.service';
+import { instantMicros, isInstant } from './instant';
 import { InvoiceService } from './invoice.service';
 import type { TokenBucketLimiter } from './rate-limit';
 import { TenantRateLimitGuard } from './tenant-rate-limit.guard';
@@ -29,6 +30,15 @@ import { WebhooksService } from './webhooks.service';
 export const MAX_BATCH_EVENTS = 1000;
 
 const INVOICE_ID = /^[1-9]\d{0,17}$/;
+
+const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
+// The period of a month must start and end within the years 0001-9999, which instants are limited to.
+const FIRST_MONTH = '0001-01';
+const LAST_MONTH = '9999-11';
+
+function isBillableMonth(month: string): boolean {
+  return MONTH.test(month) && month >= FIRST_MONTH && month <= LAST_MONTH;
+}
 
 @Controller('v1')
 @UseGuards(ApiKeyGuard, TenantRateLimitGuard)
@@ -76,12 +86,17 @@ export class ApiController {
   @Get('customers/:id/usage')
   async usage(@Req() req: TenantRequest, @Param('id') id: string, @Query('from') from: string, @Query('to') to: string) {
     await this.customersService.get(req.tenantId, id);
-    return this.events.usage(req.tenantId, id, new Date(from), new Date(to));
+    if (!isInstant(from) || !isInstant(to) || instantMicros(from) >= instantMicros(to)) {
+      throw new BadRequestException('from and to must be RFC 3339 instants with an offset, from < to');
+    }
+    return this.events.usage(req.tenantId, id, from, to);
   }
 
   @Post('invoices/run')
   run(@Req() req: TenantRequest, @Body() body: { month?: string }) {
-    if (typeof body?.month !== 'string' || !/^\d{4}-\d{2}$/.test(body.month)) throw new BadRequestException('month must be YYYY-MM');
+    if (typeof body?.month !== 'string' || !isBillableMonth(body.month)) {
+      throw new BadRequestException(`month must be YYYY-MM, from ${FIRST_MONTH} to ${LAST_MONTH}`);
+    }
     return this.invoices.run(req.tenantId, body.month);
   }
 
