@@ -3,11 +3,20 @@ import { ApiController } from './api.controller';
 import { ApiKeysService } from './api-keys.service';
 import { ApiKeyGuard } from './auth';
 import { CustomersService } from './customers.service';
-import { WEBHOOK_SECRET_KEY, loadWebhookSecretKey } from './config';
+import {
+  INGEST_LIMITER,
+  TENANT_LIMITER,
+  WEBHOOK_SECRET_KEY,
+  loadIngestLimits,
+  loadTenantLimits,
+  loadWebhookSecretKey,
+} from './config';
 import { Db } from './db';
 import { EventsService } from './events.service';
 import { InvoiceService } from './invoice.service';
+import { TokenBucketLimiter } from './rate-limit';
 import { RequestLogMiddleware } from './request-log.middleware';
+import { TenantRateLimitGuard } from './tenant-rate-limit.guard';
 import { WebhooksService } from './webhooks.service';
 import { WorkerDb } from './worker-db';
 
@@ -25,8 +34,11 @@ class HealthController {
     { provide: Db, useFactory: () => Db.connect() },
     { provide: WorkerDb, useFactory: () => WorkerDb.connect() },
     { provide: WEBHOOK_SECRET_KEY, useFactory: () => loadWebhookSecretKey() },
+    { provide: INGEST_LIMITER, useFactory: () => new TokenBucketLimiter(loadIngestLimits()) },
+    { provide: TENANT_LIMITER, useFactory: () => new TokenBucketLimiter(loadTenantLimits()) },
     ApiKeysService,
     ApiKeyGuard,
+    TenantRateLimitGuard,
     CustomersService,
     EventsService,
     InvoiceService,

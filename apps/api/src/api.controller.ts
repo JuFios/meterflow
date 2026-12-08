@@ -1,15 +1,37 @@
-import { BadRequestException, Body, Controller, Get, HttpCode, NotFoundException, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpException,
+  Inject,
+  NotFoundException,
+  Param,
+  Post,
+  Query,
+  Req,
+  Res,
+  UseGuards,
+} from '@nestjs/common';
+import type { Response } from 'express';
 import { ApiKeysService } from './api-keys.service';
 import { ApiKeyGuard, type TenantRequest } from './auth';
+import { INGEST_LIMITER } from './config';
 import { CustomersService } from './customers.service';
 import { EventsService } from './events.service';
 import { InvoiceService } from './invoice.service';
+import type { TokenBucketLimiter } from './rate-limit';
+import { TenantRateLimitGuard } from './tenant-rate-limit.guard';
 import { WebhooksService } from './webhooks.service';
+
+/** The most events one request may carry. */
+export const MAX_BATCH_EVENTS = 1000;
 
 const INVOICE_ID = /^[1-9]\d{0,17}$/;
 
 @Controller('v1')
-@UseGuards(ApiKeyGuard)
+@UseGuards(ApiKeyGuard, TenantRateLimitGuard)
 export class ApiController {
   constructor(
     private readonly customersService: CustomersService,
@@ -17,12 +39,21 @@ export class ApiController {
     private readonly invoices: InvoiceService,
     private readonly webhooks: WebhooksService,
     private readonly apiKeys: ApiKeysService,
+    @Inject(INGEST_LIMITER) private readonly ingestLimiter: TokenBucketLimiter,
   ) {}
 
   @Post('events')
   @HttpCode(200)
-  ingest(@Req() req: TenantRequest, @Body() body: { events?: unknown[] }) {
+  ingest(@Req() req: TenantRequest, @Res({ passthrough: true }) res: Response, @Body() body: { events?: unknown[] }) {
     if (!Array.isArray(body?.events)) throw new BadRequestException('events must be an array');
+    if (body.events.length > MAX_BATCH_EVENTS) {
+      throw new BadRequestException(`events must contain at most ${MAX_BATCH_EVENTS} items`);
+    }
+    const allowed = this.ingestLimiter.take(req.tenantId, body.events.length);
+    if (!allowed.allowed) {
+      res.setHeader('Retry-After', String(allowed.retryAfterSeconds));
+      throw new HttpException({ statusCode: 429, message: 'too many events' }, 429);
+    }
     return this.events.ingest(req.tenantId, body.events);
   }
 

@@ -17,3 +17,41 @@ export function loadWebhookSecretKey(env: NodeJS.ProcessEnv = process.env): Buff
 
 /** Injection token of the key that encrypts webhook secrets at rest. */
 export const WEBHOOK_SECRET_KEY = Symbol('WEBHOOK_SECRET_KEY');
+
+export interface RateLimit {
+  ratePerSecond: number;
+  burst: number;
+}
+
+/** Injection tokens of the per-tenant limiters (events per second, requests per second). */
+export const INGEST_LIMITER = Symbol('INGEST_LIMITER');
+export const TENANT_LIMITER = Symbol('TENANT_LIMITER');
+
+const MAX_LIMIT = 1_000_000;
+/** The largest batch the API accepts; the events burst must let one pass. */
+const MIN_INGEST_BURST = 1000;
+
+function positiveInt(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
+  const raw = env[name]?.trim();
+  if (raw === undefined || raw === '') return fallback;
+  if (!/^\d+$/.test(raw)) throw new Error(`${name} must be a positive integer`);
+  const value = Number(raw);
+  if (value < 1 || value > MAX_LIMIT) throw new Error(`${name} must be between 1 and ${MAX_LIMIT}`);
+  return value;
+}
+
+/** Events per second a tenant may ingest on one API instance: `INGEST_RATE_PER_SECOND`, `INGEST_BURST`. */
+export function loadIngestLimits(env: NodeJS.ProcessEnv = process.env): RateLimit {
+  const ratePerSecond = positiveInt(env, 'INGEST_RATE_PER_SECOND', 2000);
+  const burst = positiveInt(env, 'INGEST_BURST', 10000);
+  if (burst < MIN_INGEST_BURST) throw new Error(`INGEST_BURST must be at least ${MIN_INGEST_BURST}`);
+  return { ratePerSecond, burst };
+}
+
+/** Requests per second a tenant may send to one API instance: `TENANT_RATE_PER_SECOND`, `TENANT_BURST`. */
+export function loadTenantLimits(env: NodeJS.ProcessEnv = process.env): RateLimit {
+  return {
+    ratePerSecond: positiveInt(env, 'TENANT_RATE_PER_SECOND', 50),
+    burst: positiveInt(env, 'TENANT_BURST', 100),
+  };
+}
