@@ -1,5 +1,5 @@
 import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
-import { sign } from '@meterflow/billing-core';
+import { signWebhook } from '@meterflow/billing-core';
 import { WEBHOOK_DELIVERY_CONFIG, WEBHOOK_SECRET_KEY, WebhookDeliveryConfig } from './config';
 import { openSecret, webhookSecretAad } from './secret-box';
 import { DestinationPolicy, WEBHOOK_DESTINATION_POLICY, checkEndpointUrl } from './webhook-destination';
@@ -33,12 +33,19 @@ interface ClaimedDelivery {
   attempts: number;
   lease_token: string;
   outbox_id: string;
+  /** The message's id for receivers: the same on every attempt and every endpoint. */
+  webhook_id: string;
   type: string;
   payload: unknown;
+  message_created_at: Date;
+  /** The database's clock at the claim, in unix seconds: the signature's timestamp. */
+  now_seconds: string;
 }
 
-interface EndpointRow {
+interface SecretRow {
   url: string;
+  /** The secret without an expiry; at most one per endpoint. */
+  current: boolean;
   ciphertext: Buffer;
   nonce: Buffer;
   auth_tag: Buffer;
@@ -151,7 +158,8 @@ export class WebhookDispatcher implements OnModuleInit, OnModuleDestroy {
           WHERE d.id = due.id
          RETURNING d.id, d.tenant_id, d.endpoint_id, d.attempts, d.lease_token, d.outbox_id
        )
-       SELECT l.id, l.tenant_id, l.endpoint_id, l.attempts, l.lease_token, l.outbox_id, o.type, o.payload
+       SELECT l.id, l.tenant_id, l.endpoint_id, l.attempts, l.lease_token, l.outbox_id, o.webhook_id, o.type,
+              o.payload, o.created_at AS message_created_at, floor(extract(epoch FROM now()))::bigint AS now_seconds
          FROM leased l
          JOIN outbox o ON o.tenant_id = l.tenant_id AND o.id = l.outbox_id`,
       [this.config.batchSize, LEASE_SECONDS, MAX_ATTEMPTS],
@@ -165,35 +173,56 @@ export class WebhookDispatcher implements OnModuleInit, OnModuleDestroy {
     await this.record(delivery, outcome, Math.round(performance.now() - started));
   }
 
-  private async send(delivery: ClaimedDelivery): Promise<Outcome> {
+  /**
+   * The endpoint's URL and every secret valid now, the current one first: during a rotation the message is signed
+   * with both, so receivers holding either secret can verify it. Null when the current secret is missing, cannot be
+   * decrypted or is empty; the message is then not sent at all, rather than unsigned or signed with a key anyone
+   * could compute. A previous secret that is unusable is left out, so rotating away from a broken secret works at
+   * once.
+   */
+  private async endpoint(delivery: ClaimedDelivery): Promise<{ url: string; secrets: string[] } | null> {
     const { rows } = await this.workerDb.withTenant(delivery.tenant_id, (q) =>
-      q.query<EndpointRow>(
-        `SELECT e.url, s.ciphertext, s.nonce, s.auth_tag
+      q.query<SecretRow>(
+        `SELECT e.url, s.ciphertext, s.nonce, s.auth_tag, s.expires_at IS NULL AS current
            FROM webhook_endpoints e
-           JOIN webhook_secrets s ON s.tenant_id = e.tenant_id AND s.endpoint_id = e.id AND s.expires_at IS NULL
-          WHERE e.tenant_id = $1 AND e.id = $2`,
+           JOIN webhook_secrets s ON s.tenant_id = e.tenant_id AND s.endpoint_id = e.id
+          WHERE e.tenant_id = $1 AND e.id = $2 AND (s.expires_at IS NULL OR s.expires_at > now())
+          ORDER BY s.expires_at DESC NULLS FIRST`,
         [delivery.tenant_id, delivery.endpoint_id],
       ),
     );
-    const endpoint = rows[0];
-    let secret: string | undefined;
-    if (endpoint) {
+    if (rows.length === 0 || !rows[0].current) return null;
+    const secrets: string[] = [];
+    for (const row of rows) {
+      let secret = '';
       try {
         secret = openSecret(
-          { ciphertext: endpoint.ciphertext, nonce: endpoint.nonce, tag: endpoint.auth_tag },
+          { ciphertext: row.ciphertext, nonce: row.nonce, tag: row.auth_tag },
           this.key,
           webhookSecretAad(delivery.tenant_id, String(delivery.endpoint_id)),
         );
       } catch {
-        secret = undefined;
+        secret = '';
       }
+      if (secret !== '') secrets.push(secret);
+      else if (row.current) return null;
     }
-    if (endpoint === undefined || secret === undefined) {
+    return { url: rows[0].url, secrets };
+  }
+
+  private async send(delivery: ClaimedDelivery): Promise<Outcome> {
+    const endpoint = await this.endpoint(delivery);
+    if (endpoint === null) {
       this.logger.warn(`webhook endpoint ${delivery.endpoint_id}: secret cannot be decrypted, delivery skipped`);
       return { ok: false, code: 'secret_unavailable', httpStatus: null };
     }
 
-    const body = JSON.stringify({ id: String(delivery.outbox_id), type: delivery.type, data: delivery.payload });
+    const body = JSON.stringify({
+      id: delivery.webhook_id,
+      type: delivery.type,
+      createdAt: delivery.message_created_at.toISOString(),
+      data: delivery.payload,
+    });
     // The stored URL is checked again: it may predate the checks or have been stored under a looser policy.
     const check = checkEndpointUrl(endpoint.url, this.policy);
     if (!check.ok) return { ok: false, code: 'forbidden_destination', httpStatus: null };
@@ -202,7 +231,13 @@ export class WebhookDispatcher implements OnModuleInit, OnModuleDestroy {
     // the attempt.
     const result = await postWebhook(
       check.url,
-      { 'content-type': 'application/json', 'x-meterflow-signature': sign(secret, body) },
+      {
+        'content-type': 'application/json',
+        'user-agent': 'MeterFlow-Webhooks/1',
+        'x-meterflow-webhook-id': delivery.webhook_id,
+        // Signed afresh on every attempt: the timestamp lets a receiver refuse a request replayed later.
+        'x-meterflow-signature': signWebhook(body, endpoint.secrets, Number(delivery.now_seconds)),
+      },
       body,
       { timeoutMs: this.config.timeoutMs, policy: this.policy },
     );

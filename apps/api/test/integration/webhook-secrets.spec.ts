@@ -1,6 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { verify } from '@meterflow/billing-core';
+import { verifyWebhook } from '@meterflow/billing-core';
 import { createServer, Server } from 'http';
 import type { AddressInfo } from 'net';
 import { AppModule } from '../../src/app.module';
@@ -126,7 +126,9 @@ describe('webhook secrets', () => {
 
     expect(received).toHaveLength(1);
     expect(received[0].signature).toBeDefined();
-    expect(verify(created.body.secret, received[0].body, received[0].signature as string)).toBe(true);
+    const header = received[0].signature as string;
+    const t = Number(/^t=(\d+)/.exec(header)![1]);
+    expect(verifyWebhook(header, received[0].body, [created.body.secret], t)).toEqual({ ok: true });
   });
 
   it('skips an endpoint whose secret cannot be decrypted and logs only its id', async () => {

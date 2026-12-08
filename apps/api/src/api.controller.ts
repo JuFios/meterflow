@@ -170,6 +170,15 @@ export class ApiController {
     return this.webhooks.createEndpoint(req.tenantId, body?.url);
   }
 
+  @Post('webhooks/:id/rotate-secret')
+  @HttpCode(200)
+  async rotateWebhookSecret(@Req() req: TenantRequest, @Param('id') id: string) {
+    if (!DELIVERY_ID.test(id)) throw new NotFoundException();
+    const result = await this.webhooks.rotateSecret(req.tenantId, id);
+    if (result === null) throw new NotFoundException();
+    return result;
+  }
+
   @Get('webhooks')
   listWebhooks(@Req() req: TenantRequest) {
     return this.webhooks.listEndpoints(req.tenantId);

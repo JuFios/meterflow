@@ -5,6 +5,9 @@ import { Db } from './db';
 import { sealSecret, webhookSecretAad } from './secret-box';
 import { DestinationPolicy, WEBHOOK_DESTINATION_POLICY, checkEndpointUrl } from './webhook-destination';
 
+/** How long the previous secret of a rotated endpoint stays valid. */
+export const PREVIOUS_SECRET_HOURS = 24;
+
 @Injectable()
 export class WebhooksService {
   constructor(
@@ -33,6 +36,54 @@ export class WebhooksService {
       return endpoint;
     });
     return { id, url: storedUrl, secret };
+  }
+
+  /**
+   * Gives an endpoint a new secret, returned only by this call. The current secret stays valid for
+   * `PREVIOUS_SECRET_HOURS` more, so receivers can switch without missing a delivery; any older secret still in its
+   * overlap expires now, so at most two are valid. Rotations of one endpoint wait for each other on an advisory
+   * lock: two at once would otherwise both try to insert the one current secret and fail on its unique index. Times
+   * are taken after the lock, so a rotation that waited never dates an expiry before the secret it ends was created.
+   * `previousSecretExpiresAt` is when the replaced secret stops being valid, null when the endpoint had no current
+   * secret. Null when the tenant has no such endpoint.
+   */
+  async rotateSecret(
+    tenantId: string,
+    endpointId: string,
+  ): Promise<{ id: string; secret: string; previousSecretExpiresAt: string | null } | null> {
+    const secret = `whsec_${randomBytes(32).toString('base64url')}`;
+    return this.db.withTenant(tenantId, async (q) => {
+      await q.query(`SELECT pg_advisory_xact_lock(hashtextextended('webhook_endpoints/' || $1 || '/' || $2, 0))`, [
+        tenantId,
+        endpointId,
+      ]);
+      const endpoint = await q.query('SELECT id FROM webhook_endpoints WHERE tenant_id = $1 AND id = $2', [
+        tenantId,
+        endpointId,
+      ]);
+      if (endpoint.rows.length === 0) return null;
+      await q.query(
+        `UPDATE webhook_secrets SET expires_at = statement_timestamp()
+          WHERE tenant_id = $1 AND endpoint_id = $2 AND expires_at > statement_timestamp()`,
+        [tenantId, endpointId],
+      );
+      const previous = await q.query<{ expires_at: Date }>(
+        `UPDATE webhook_secrets SET expires_at = statement_timestamp() + make_interval(hours => $3)
+          WHERE tenant_id = $1 AND endpoint_id = $2 AND expires_at IS NULL
+          RETURNING expires_at`,
+        [tenantId, endpointId, PREVIOUS_SECRET_HOURS],
+      );
+      const sealed = sealSecret(secret, this.key, webhookSecretAad(tenantId, endpointId));
+      await q.query(
+        `INSERT INTO webhook_secrets (tenant_id, endpoint_id, ciphertext, nonce, auth_tag) VALUES ($1, $2, $3, $4, $5)`,
+        [tenantId, endpointId, sealed.ciphertext, sealed.nonce, sealed.tag],
+      );
+      return {
+        id: endpointId,
+        secret,
+        previousSecretExpiresAt: previous.rows[0] ? previous.rows[0].expires_at.toISOString() : null,
+      };
+    });
   }
 
   async listEndpoints(tenantId: string) {

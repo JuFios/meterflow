@@ -1,5 +1,5 @@
 import { Logger } from '@nestjs/common';
-import { verify } from '@meterflow/billing-core';
+import { verifyWebhook } from '@meterflow/billing-core';
 import { randomBytes, randomUUID } from 'crypto';
 import { createServer } from 'http';
 import type { AddressInfo } from 'net';
@@ -332,13 +332,42 @@ const matrix: MatrixRow[] = [
         const lines = warn.mock.calls.map((c) => String(c[0]));
         expect(lines.filter((l) => l.startsWith(`webhook endpoint ${globexEndpoint.body.id}:`))).toEqual([]);
         expect(acmeReceiver.received.length).toBeGreaterThan(0);
-        for (const r of acmeReceiver.received) expect(verify(acmeEndpoint.body.secret, r.body, r.signature)).toBe(true);
+        for (const r of acmeReceiver.received) {
+          const t = Number(/^t=(\d+)/.exec(r.signature)![1]);
+          expect(verifyWebhook(r.signature, r.body, [acmeEndpoint.body.secret], t)).toEqual({ ok: true });
+        }
         expect(globexReceiver.received).toHaveLength(0);
       } finally {
         jest.restoreAllMocks();
         await acmeReceiver.close();
         await globexReceiver.close();
       }
+    },
+  },
+  {
+    name: "another tenant's endpoint secret cannot be rotated",
+    check: async ({ api, db }) => {
+      const endpoint = await api.request('POST', '/v1/webhooks', {
+        key: DEMO_KEYS.acme,
+        body: { url: 'http://127.0.0.1:9/hook' },
+      });
+      expect(endpoint.status).toBe(201);
+      const secretsOf = () =>
+        db.pool.query<{ id: string; expires_at: Date | null }>(
+          'SELECT id, expires_at FROM webhook_secrets WHERE endpoint_id = $1 ORDER BY id',
+          [endpoint.body.id],
+        );
+      const before = await secretsOf();
+
+      const res = await api.request('POST', `/v1/webhooks/${endpoint.body.id}/rotate-secret`, {
+        key: DEMO_KEYS.globex,
+      });
+
+      expect(res.status).toBe(404);
+      const after = await secretsOf();
+      expect(after.rows).toHaveLength(1);
+      expect(after.rows[0].expires_at).toBeNull();
+      expect(after.rows[0].id).toBe(before.rows[0].id);
     },
   },
   {

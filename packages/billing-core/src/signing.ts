@@ -13,10 +13,15 @@ function signatureMatches(expectedHex: string, received: string): boolean {
   return timingSafeEqual(Buffer.from(expectedHex, 'hex'), Buffer.from(received, 'hex'));
 }
 
+/**
+ * Hex HMAC-SHA256 of the body alone, the starter's scheme.
+ * @deprecated It carries no timestamp, so a captured request can be replayed forever; use `signWebhook`.
+ */
 export function sign(secret: string, body: string): string {
   return hmacHex(secret, body);
 }
 
+/** @deprecated Verifies the starter's scheme; use `verifyWebhook`. */
 export function verify(secret: string, body: string, signature: string): boolean {
   return signatureMatches(sign(secret, body), signature);
 }
