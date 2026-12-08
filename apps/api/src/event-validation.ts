@@ -49,9 +49,16 @@ const MAX_SIGNIFICANT_DIGITS = 15;
 
 const STRICT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function isExactQuantity(quantity: number): boolean {
+// The quantity as exact decimal text, or null. A decimal string is taken as written (the exact form); a JSON number only
+// if its text has at most 15 significant digits, because JSON parsing has already turned it into a double.
+function quantityText(quantity: unknown): string | null {
+  if (typeof quantity === 'string') {
+    return QUANTITY_PATTERN.test(quantity) && /[1-9]/.test(quantity) ? quantity : null;
+  }
+  if (typeof quantity !== 'number' || !(quantity > 0)) return null;
   const text = String(quantity);
-  return QUANTITY_PATTERN.test(text) && text.replace('.', '').replace(/^0+/, '').length <= MAX_SIGNIFICANT_DIGITS;
+  if (!QUANTITY_PATTERN.test(text)) return null;
+  return text.replace('.', '').replace(/^0+/, '').length <= MAX_SIGNIFICANT_DIGITS ? text : null;
 }
 
 // Postgres text cannot hold U+0000.
@@ -73,7 +80,9 @@ const MESSAGES: Record<ShapeReason, string> = {
   invalid_idempotency_key: 'idempotencyKey must be a string of 1 to 128 characters without NUL',
   invalid_customer_id: 'customerId must be a UUID',
   invalid_meter: 'meter must be a string of 1 to 64 characters without NUL',
-  invalid_quantity: 'quantity must be a positive number with at most 14 integer, 6 fractional and 15 significant digits',
+  invalid_quantity:
+    'quantity must be a positive decimal string with at most 14 integer and 6 fractional digits ("1.5"), ' +
+    'or a JSON number with at most 15 significant digits',
   invalid_occurred_at: 'occurredAt must be an RFC 3339 date-time with an offset, e.g. 2026-11-30T23:30:00Z',
 };
 
@@ -90,9 +99,8 @@ export function validateEvent(raw: unknown): { ok: true; event: ValidEvent } | I
   if (!isValidIdempotencyKey(e.idempotencyKey)) return invalid('invalid_idempotency_key');
   if (typeof e.customerId !== 'string' || !STRICT_UUID.test(e.customerId)) return invalid('invalid_customer_id');
   if (!isBoundedText(e.meter, 64)) return invalid('invalid_meter');
-  if (typeof e.quantity !== 'number' || !(e.quantity > 0) || !isExactQuantity(e.quantity)) {
-    return invalid('invalid_quantity');
-  }
+  const quantity = quantityText(e.quantity);
+  if (quantity === null) return invalid('invalid_quantity');
   if (!isInstant(e.occurredAt)) return invalid('invalid_occurred_at');
   return {
     ok: true,
@@ -100,7 +108,7 @@ export function validateEvent(raw: unknown): { ok: true; event: ValidEvent } | I
       idempotencyKey: e.idempotencyKey,
       customerId: e.customerId.toLowerCase(),
       meter: e.meter,
-      quantity: String(e.quantity),
+      quantity,
       occurredAt: e.occurredAt,
     },
   };

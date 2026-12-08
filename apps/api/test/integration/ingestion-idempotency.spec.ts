@@ -62,7 +62,12 @@ describe('ingestion idempotency', () => {
     await send([event('same')]);
 
     const body = await send([
-      { ...event('same'), customerId: DEMO.acmeCustomer.toUpperCase(), occurredAt: '2026-11-02T12:00:00+02:00' },
+      {
+        ...event('same'),
+        customerId: DEMO.acmeCustomer.toUpperCase(),
+        quantity: '5.000',
+        occurredAt: '2026-11-02T12:00:00+02:00',
+      },
     ]);
 
     expect(body.results[0]).toMatchObject({ idempotencyKey: 'same', status: 'duplicate' });

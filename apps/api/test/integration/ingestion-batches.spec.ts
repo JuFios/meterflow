@@ -111,6 +111,19 @@ describe('ingestion batches', () => {
     expect(await storedKeys(db, ['k1', 'k2', 'k3', 'k4'])).toEqual(['k1', 'k4']);
   });
 
+  it('stores a decimal-string quantity exactly as written', async () => {
+    const res = await api.request('POST', '/v1/events', {
+      key: DEMO_KEYS.acme,
+      body: { events: [event('exact', { quantity: '99999999999999.999999' })] },
+    });
+
+    expect(res.body.results[0].status).toBe('accepted');
+    const { rows } = await db.pool.query<{ quantity: string }>(
+      `SELECT quantity::text FROM usage_events WHERE idempotency_key = 'exact'`,
+    );
+    expect(rows).toEqual([{ quantity: '99999999999999.999999' }]);
+  });
+
   it('answers 200 with empty results for an empty batch', async () => {
     const res = await api.request('POST', '/v1/events', { key: DEMO_KEYS.acme, body: { events: [] } });
 

@@ -40,8 +40,39 @@ describe('validateEvent', () => {
     expect(reasonOf({ ...valid, meter })).toBe('invalid_meter');
   });
 
-  it.each([0, -1, '5', 1e15])('rejects the quantity %j', (quantity) => {
+  it.each([
+    0,
+    -1,
+    1e15,
+    1e-7,
+    '0',
+    '0.000000',
+    '-1',
+    '1e3',
+    ' 1',
+    '1 ',
+    '1.',
+    '.5',
+    '+1',
+    '100000000000000',
+    '1.0000001',
+    '',
+    null,
+    true,
+  ])('rejects the quantity %j', (quantity) => {
     expect(reasonOf({ ...valid, quantity })).toBe('invalid_quantity');
+  });
+
+  it.each([
+    ['0.000001', '0.000001'],
+    ['1.50', '1.50'],
+    ['99999999999999.999999', '99999999999999.999999'],
+    [0.000001, '0.000001'],
+    [1.5, '1.5'],
+    [99999999999999.9, '99999999999999.9'],
+  ])('accepts the quantity %j as the decimal text %j', (quantity, text) => {
+    const r = validateEvent({ ...valid, quantity });
+    expect(r.ok && r.event.quantity).toBe(text);
   });
 
   it.each([undefined, 'not a date', '2026-11-30T23:30:00', '2026-02-30T00:00:00Z'])('rejects the occurredAt %j', (occurredAt) => {
