@@ -49,8 +49,8 @@ describe('tenant isolation', () => {
       },
     });
 
-    expect(res.status).toBe(400);
-    expect(res.body.message).toContain('unknown customer');
+    expect(res.status).toBe(200);
+    expect(res.body.results[0]).toMatchObject({ status: 'rejected', reason: 'unknown_customer' });
     const { rows } = await db.pool.query<{ n: number }>(
       'SELECT count(*)::int AS n FROM usage_events WHERE customer_id = $1',
       [customerId],
@@ -187,8 +187,8 @@ const matrix: MatrixRow[] = [
           ],
         },
       });
-      expect(res.status).toBe(400);
-      expect(res.body.message).toContain('unknown customer');
+      expect(res.status).toBe(200);
+      expect(res.body.results[0]).toMatchObject({ status: 'rejected', reason: 'unknown_customer' });
       const globex = await db.pool.query<{ n: number }>(
         'SELECT count(*)::int AS n FROM usage_events WHERE tenant_id = $1',
         [DEMO.globex],
@@ -306,7 +306,7 @@ describe.each([
         ],
       },
     });
-    expect(event.status).toBe(201);
+    expect(event.status).toBe(200);
     const run = await api.request('POST', '/v1/invoices/run', {
       key: DEMO_KEYS.acme,
       body: { month: '2026-11' },

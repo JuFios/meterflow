@@ -20,6 +20,7 @@ export class ApiController {
   ) {}
 
   @Post('events')
+  @HttpCode(200)
   ingest(@Req() req: TenantRequest, @Body() body: { events?: unknown[] }) {
     if (!Array.isArray(body?.events)) throw new BadRequestException('events must be an array');
     return this.events.ingest(req.tenantId, body.events);

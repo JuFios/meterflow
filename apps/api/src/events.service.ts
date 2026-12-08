@@ -1,68 +1,98 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
-import type { DecimalString, UsageEvent } from '@meterflow/billing-core';
+import { Injectable } from '@nestjs/common';
+import type { DecimalString } from '@meterflow/billing-core';
 import { Db } from './db';
-
-// The range of usage_events.quantity, numeric(20, 6): anything else would be rounded or overflow in Postgres.
-const QUANTITY_PATTERN = /^\d{1,14}(\.\d{1,6})?$/;
-// A JSON number arrives as a double, which keeps any decimal of up to 15 significant digits exactly;
-// a longer one may already have been changed (99999999999999.99 arrives as 99999999999999.98).
-const MAX_SIGNIFICANT_DIGITS = 15;
-
-const STRICT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function isExactQuantity(quantity: number): boolean {
-  const text = String(quantity);
-  return QUANTITY_PATTERN.test(text) && text.replace('.', '').replace(/^0+/, '').length <= MAX_SIGNIFICANT_DIGITS;
-}
-
-function validate(e: Partial<UsageEvent>, index: number): UsageEvent {
-  const bad = (msg: string) => new BadRequestException(`events[${index}]: ${msg}`);
-  if (typeof e.idempotencyKey !== 'string' || !e.idempotencyKey || e.idempotencyKey.length > 128) throw bad('idempotencyKey');
-  if (typeof e.customerId !== 'string' || !/^[0-9a-f-]{36}$/i.test(e.customerId)) throw bad('customerId');
-  if (typeof e.meter !== 'string' || !e.meter || e.meter.length > 64) throw bad('meter');
-  if (typeof e.quantity !== 'number' || !(e.quantity > 0) || !isExactQuantity(e.quantity)) {
-    throw bad('quantity must be a positive number with at most 14 integer, 6 fractional and 15 significant digits');
-  }
-  if (typeof e.occurredAt !== 'string' || Number.isNaN(Date.parse(e.occurredAt))) throw bad('occurredAt');
-  return e as UsageEvent;
-}
+import { EventResult, IngestResult, ValidEvent, isValidIdempotencyKey, validateEvent } from './event-validation';
 
 @Injectable()
 export class EventsService {
   constructor(private readonly db: Db) {}
 
-  async ingest(tenantId: string, raw: unknown[]): Promise<{ accepted: number; duplicates: number }> {
-    let accepted = 0;
-    let duplicates = 0;
-    const candidateIds = new Set<string>();
-    for (const item of raw) {
-      const id = (item as Partial<UsageEvent> | null)?.customerId;
-      if (typeof id === 'string' && STRICT_UUID.test(id)) candidateIds.add(id.toLowerCase());
+  async ingest(tenantId: string, raw: unknown[]): Promise<IngestResult> {
+    const results: (EventResult | undefined)[] = new Array(raw.length).fill(undefined);
+    const valid: { index: number; event: ValidEvent }[] = [];
+    raw.forEach((item, index) => {
+      const checked = validateEvent(item);
+      if (checked.ok) {
+        valid.push({ index, event: checked.event });
+        return;
+      }
+      const key = (item as { idempotencyKey?: unknown } | null)?.idempotencyKey;
+      const rejected: EventResult = { index, status: 'rejected', reason: checked.reason, message: checked.message };
+      if (typeof item === 'object' && item !== null && !Array.isArray(item) && isValidIdempotencyKey(key)) {
+        rejected.idempotencyKey = key;
+      }
+      results[index] = rejected;
+    });
+
+    if (valid.length > 0) {
+      await this.db.withTenant(tenantId, async (q) => {
+        const customerIds = [...new Set(valid.map((v) => v.event.customerId))];
+        const known = await q.query<{ id: string }>(
+          `SELECT id FROM customers WHERE tenant_id = $1 AND id = ANY($2::uuid[])`,
+          [tenantId, customerIds],
+        );
+        const knownIds = new Set(known.rows.map((r) => r.id.toLowerCase()));
+
+        const candidates: { index: number; event: ValidEvent }[] = [];
+        const claimed = new Set<string>();
+        for (const v of valid) {
+          if (!knownIds.has(v.event.customerId)) {
+            results[v.index] = {
+              index: v.index,
+              idempotencyKey: v.event.idempotencyKey,
+              status: 'rejected',
+              reason: 'unknown_customer',
+              message: 'unknown customer',
+            };
+          } else if (claimed.has(v.event.idempotencyKey)) {
+            results[v.index] = { index: v.index, idempotencyKey: v.event.idempotencyKey, status: 'duplicate' };
+          } else {
+            claimed.add(v.event.idempotencyKey);
+            candidates.push(v);
+          }
+        }
+
+        const insertedKeys = new Set<string>();
+        if (candidates.length > 0) {
+          // The unique constraint on (tenant_id, idempotency_key) decides: of any number of racing inserts of one
+          // key exactly one stores a row. Rows sorted by key give concurrent batches the same lock order.
+          const inserted = await q.query<{ idempotency_key: string }>(
+            `INSERT INTO usage_events (tenant_id, idempotency_key, customer_id, meter, quantity, occurred_at)
+             SELECT $1, i.k, i.c, i.m, i.q::numeric, i.t::timestamptz
+               FROM unnest($2::text[], $3::uuid[], $4::text[], $5::text[], $6::text[]) AS i (k, c, m, q, t)
+              ORDER BY i.k
+             ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
+             RETURNING idempotency_key`,
+            [
+              tenantId,
+              candidates.map((c) => c.event.idempotencyKey),
+              candidates.map((c) => c.event.customerId),
+              candidates.map((c) => c.event.meter),
+              candidates.map((c) => c.event.quantity),
+              candidates.map((c) => c.event.occurredAt),
+            ],
+          );
+          for (const r of inserted.rows) insertedKeys.add(r.idempotency_key);
+        }
+        for (const c of candidates) {
+          results[c.index] = {
+            index: c.index,
+            idempotencyKey: c.event.idempotencyKey,
+            status: insertedKeys.has(c.event.idempotencyKey) ? 'accepted' : 'duplicate',
+          };
+        }
+      });
     }
-    const known = await this.db.withTenant(tenantId, (q) =>
-      q.query<{ id: string }>(`SELECT id FROM customers WHERE tenant_id = $1 AND id = ANY($2::uuid[])`, [
-        tenantId,
-        [...candidateIds],
-      ]),
-    );
-    const knownIds = new Set(known.rows.map((r) => r.id.toLowerCase()));
-    for (let i = 0; i < raw.length; i++) {
-      const e = validate(raw[i] as Partial<UsageEvent>, i);
-      if (!knownIds.has(e.customerId.toLowerCase())) throw new BadRequestException(`events[${i}]: unknown customer`);
-      // The unique constraint on (tenant_id, idempotency_key) decides: of any number of racing inserts of one
-      // key exactly one stores a row; the others wait for it to commit and then insert nothing.
-      const inserted = await this.db.withTenant(tenantId, (q) =>
-        q.query(
-          `INSERT INTO usage_events (tenant_id, idempotency_key, customer_id, meter, quantity, occurred_at)
-           VALUES ($1, $2, $3, $4, $5, $6)
-           ON CONFLICT (tenant_id, idempotency_key) DO NOTHING`,
-          [tenantId, e.idempotencyKey, e.customerId, e.meter, String(e.quantity), e.occurredAt],
-        ),
-      );
-      if (inserted.rowCount === 1) accepted++;
-      else duplicates++;
-    }
-    return { accepted, duplicates };
+
+    const final = results as EventResult[];
+    const count = (status: EventResult['status']) => final.filter((r) => r.status === status).length;
+    return {
+      accepted: count('accepted'),
+      duplicates: count('duplicate'),
+      conflicts: count('conflict'),
+      rejected: count('rejected'),
+      results: final,
+    };
   }
 
   async usage(tenantId: string, customerId: string, from: Date, to: Date): Promise<Record<string, DecimalString>> {
