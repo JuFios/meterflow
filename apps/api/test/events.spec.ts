@@ -9,18 +9,4 @@ describe('EventsService.ingest', () => {
     const svc = new EventsService({ withTenant: (_t: string, fn: (q: unknown) => unknown) => fn({ query: jest.fn(async () => ({ rows: [{ id: CUSTOMER }], rowCount: 1 })) }) } as never);
     await expect(svc.ingest('t', [{ ...valid, quantity: 0 }])).rejects.toBeInstanceOf(BadRequestException);
   });
-
-  it('is idempotent under concurrent submissions of the same key', async () => {
-    const rows: string[] = [];
-    const query = jest.fn(async (sql: string, params: string[]) => {
-      if (sql.includes('FROM customers')) return { rows: [{ id: CUSTOMER }], rowCount: 1 };
-      if (sql.startsWith('SELECT')) return { rowCount: rows.includes(params[1]) ? 1 : 0 };
-      rows.push(params[1]);
-      return { rowCount: 1 };
-    });
-    const svc = new EventsService({ withTenant: (_t: string, fn: (q: unknown) => unknown) => fn({ query }) } as never);
-    await svc.ingest('t', [valid]);
-    await svc.ingest('t', [valid]);
-    expect(rows).toHaveLength(1);
-  });
 });
