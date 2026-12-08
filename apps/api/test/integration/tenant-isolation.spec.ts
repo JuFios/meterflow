@@ -409,6 +409,14 @@ const matrix: MatrixRow[] = [
       expect(res.text).not.toContain('acme-only');
     },
   },
+  {
+    name: "the reconciliation of another tenant contains nothing of the owner's",
+    check: async ({ api, acme }) => {
+      const res = await api.request('GET', '/v1/reconciliation?month=2026-11', { key: DEMO_KEYS.globex });
+      expect(res.status).toBe(200);
+      expect(res.text).not.toContain(acme.customer);
+    },
+  },
   ...[
     ['customers', '/v1/customers'],
     ['invoices', '/v1/invoices'],

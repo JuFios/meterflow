@@ -10,17 +10,23 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  * Runs `fn` in one transaction whose row-level security scope is `tenantId`.
  * The setting is transaction-local (`set_config(..., true)`), so it ends with COMMIT or ROLLBACK and never
  * survives on the pooled connection. A connection whose ROLLBACK failed is destroyed instead of being reused.
+ *
+ * `readOnlySnapshot` opens the transaction at REPEATABLE READ and READ ONLY. Under READ COMMITTED every statement
+ * sees a new snapshot, so an event committed between two queries of a report would show up in one and not in the
+ * other and produce a false difference. At REPEATABLE READ all statements read the snapshot taken by the first one.
+ * The level must be part of BEGIN: it cannot be changed after the first query.
  */
 export async function inTenantTransaction<T>(
   pool: Pool,
   tenantId: string,
   fn: (q: Queryable) => Promise<T>,
+  opts: { readOnlySnapshot?: boolean } = {},
 ): Promise<T> {
   if (typeof tenantId !== 'string' || !UUID.test(tenantId)) throw new Error('tenant id must be a UUID');
   const client = await pool.connect();
   let broken: Error | undefined;
   try {
-    await client.query('BEGIN');
+    await client.query(opts.readOnlySnapshot ? 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' : 'BEGIN');
     await client.query(`SELECT set_config('app.tenant_id', $1, true)`, [tenantId]);
     const result = await fn(client);
     await client.query('COMMIT');
@@ -80,8 +86,12 @@ export class Db implements OnModuleDestroy {
     return new Db(await connectFromEnv('DATABASE_URL', 20));
   }
 
-  withTenant<T>(tenantId: string, fn: (q: Queryable) => Promise<T>): Promise<T> {
-    return inTenantTransaction(this.pool, tenantId, fn);
+  withTenant<T>(
+    tenantId: string,
+    fn: (q: Queryable) => Promise<T>,
+    opts?: { readOnlySnapshot?: boolean },
+  ): Promise<T> {
+    return inTenantTransaction(this.pool, tenantId, fn, opts);
   }
 
   /**

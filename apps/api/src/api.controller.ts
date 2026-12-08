@@ -23,6 +23,7 @@ import { EventsService } from './events.service';
 import { instantMicros, isInstant } from './instant';
 import { InvoiceService } from './invoice.service';
 import type { TokenBucketLimiter } from './rate-limit';
+import { ReconciliationService } from './reconciliation.service';
 import { SubscriptionsService } from './subscriptions.service';
 import { TenantRateLimitGuard } from './tenant-rate-limit.guard';
 import { WebhooksService } from './webhooks.service';
@@ -48,6 +49,7 @@ export class ApiController {
     private readonly customersService: CustomersService,
     private readonly events: EventsService,
     private readonly invoices: InvoiceService,
+    private readonly reconciliation: ReconciliationService,
     private readonly subscriptions: SubscriptionsService,
     private readonly webhooks: WebhooksService,
     private readonly apiKeys: ApiKeysService,
@@ -144,6 +146,14 @@ export class ApiController {
   voidInvoice(@Req() req: TenantRequest, @Param('id') id: string) {
     if (!INVOICE_ID.test(id)) throw new NotFoundException();
     return this.invoices.void(req.tenantId, id);
+  }
+
+  @Get('reconciliation')
+  reconcile(@Req() req: TenantRequest, @Query('month') month: unknown) {
+    if (typeof month !== 'string' || !isBillableMonth(month)) {
+      throw new BadRequestException(`month must be YYYY-MM, from ${FIRST_MONTH} to ${LAST_MONTH}`);
+    }
+    return this.reconciliation.reconcile(req.tenantId, month);
   }
 
   @Post('webhooks')

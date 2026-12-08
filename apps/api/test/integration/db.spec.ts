@@ -68,6 +68,27 @@ describe('tenant-scoped database access', () => {
     expect(fn).not.toHaveBeenCalled();
   });
 
+  it('runs a read-only snapshot transaction at repeatable read', async () => {
+    const { scoped } = singleConnection();
+    try {
+      await scoped.withTenant(
+        DEMO.acme,
+        async (q) => {
+          const level = await q.query(`SELECT current_setting('transaction_isolation') AS v`);
+          expect(level.rows[0].v).toBe('repeatable read');
+          const readOnly = await q.query(`SELECT current_setting('transaction_read_only') AS v`);
+          expect(readOnly.rows[0].v).toBe('on');
+          await expect(
+            q.query(`INSERT INTO customers (id, tenant_id, name) VALUES (gen_random_uuid(), $1, 'Ghost')`, [DEMO.acme]),
+          ).rejects.toMatchObject({ code: '25006' });
+        },
+        { readOnlySnapshot: true },
+      );
+    } finally {
+      await scoped.close();
+    }
+  });
+
   it('rolls back and rethrows when the callback throws', async () => {
     const id = '00000000-0000-4000-8000-00000000a0ff';
     await expect(

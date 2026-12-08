@@ -360,28 +360,33 @@ export class InvoiceService {
     return rows;
   }
 
+  /** One read-only snapshot, so the invoice, its lines and its adjustments are read as of the same moment. */
   async get(tenantId: string, id: string) {
-    return this.db.withTenant(tenantId, async (q) => {
-      const { rows } = await q.query(
-        `SELECT id, customer_id, period_start, period_end, total_cents, status, issued_at, voided_at, created_at,
-                kind, adjusts_invoice_id, seq
-           FROM invoices WHERE tenant_id = $1 AND id = $2`,
-        [tenantId, id],
-      );
-      // Another tenant's invoice is reported exactly like a missing one, so its existence does not leak.
-      if (rows.length === 0) throw new NotFoundException();
-      const lines = await q.query(
-        `SELECT kind, description, meter, plan_id, segment_start, segment_end, quantity, amount_cents
-           FROM invoice_lines WHERE tenant_id = $1 AND invoice_id = $2 ORDER BY id`,
-        [tenantId, id],
-      );
-      if (rows[0].kind === 'adjustment') return { ...rows[0], lines: lines.rows };
-      const adjustments = await q.query(
-        `SELECT id, seq, status, total_cents, issued_at, voided_at FROM invoices
-          WHERE tenant_id = $1 AND adjusts_invoice_id = $2 ORDER BY seq`,
-        [tenantId, id],
-      );
-      return { ...rows[0], lines: lines.rows, adjustments: adjustments.rows };
-    });
+    return this.db.withTenant(
+      tenantId,
+      async (q) => {
+        const { rows } = await q.query(
+          `SELECT id, customer_id, period_start, period_end, total_cents, status, issued_at, voided_at, created_at,
+                  kind, adjusts_invoice_id, seq
+             FROM invoices WHERE tenant_id = $1 AND id = $2`,
+          [tenantId, id],
+        );
+        // Another tenant's invoice is reported exactly like a missing one, so its existence does not leak.
+        if (rows.length === 0) throw new NotFoundException();
+        const lines = await q.query(
+          `SELECT kind, description, meter, plan_id, segment_start, segment_end, quantity, amount_cents
+             FROM invoice_lines WHERE tenant_id = $1 AND invoice_id = $2 ORDER BY id`,
+          [tenantId, id],
+        );
+        if (rows[0].kind === 'adjustment') return { ...rows[0], lines: lines.rows };
+        const adjustments = await q.query(
+          `SELECT id, seq, status, total_cents, issued_at, voided_at FROM invoices
+            WHERE tenant_id = $1 AND adjusts_invoice_id = $2 ORDER BY seq`,
+          [tenantId, id],
+        );
+        return { ...rows[0], lines: lines.rows, adjustments: adjustments.rows };
+      },
+      { readOnlySnapshot: true },
+    );
   }
 }
