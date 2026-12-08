@@ -2,7 +2,7 @@ import { randomBytes } from 'crypto';
 import { Client, Pool } from 'pg';
 import { configureRoleLogins } from '../../../src/migrations/roles';
 import { migrate } from '../../../src/migrations/runner';
-import { ADMIN_URL, roleUrl, templateName } from './test-db';
+import { ADMIN_URL, roleUrl, templateName, waitForNoConnections } from './test-db';
 
 export default async function globalSetup(): Promise<void> {
   process.env.MF_TEST_RUN_ID ??= randomBytes(4).toString('hex');
@@ -49,6 +49,7 @@ async function createTemplate(): Promise<void> {
     await configureRoleLogins(pool, { app: roleUrl(name, 'app'), worker: roleUrl(name, 'worker') });
     // A template must have no open connections, or cloning it fails.
     await pool.end();
+    await waitForNoConnections(admin, name);
   } finally {
     await admin.end();
   }
