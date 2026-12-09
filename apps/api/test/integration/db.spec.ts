@@ -210,14 +210,23 @@ describe('tenant-scoped database access', () => {
       await db.pool.query(`ALTER DATABASE "${db.name}" RESET default_transaction_isolation`);
     });
 
-    async function sessionSettings(url: string): Promise<{ isolation: string; timeZone: string }> {
+    async function sessionSettings(
+      url: string,
+    ): Promise<{ isolation: string; timeZone: string; statementTimeout: string; idleTimeout: string }> {
       process.env[variable] = url;
       const pool = await connectFromEnv(variable, 1);
       try {
-        const { rows } = await pool.query<{ isolation: string; time_zone: string }>(
-          `SELECT current_setting('transaction_isolation') AS isolation, current_setting('TimeZone') AS time_zone`,
+        const { rows } = await pool.query<{ isolation: string; time_zone: string; statement: string; idle: string }>(
+          `SELECT current_setting('transaction_isolation') AS isolation, current_setting('TimeZone') AS time_zone,
+                  current_setting('statement_timeout') AS statement,
+                  current_setting('idle_in_transaction_session_timeout') AS idle`,
         );
-        return { isolation: rows[0].isolation, timeZone: rows[0].time_zone };
+        return {
+          isolation: rows[0].isolation,
+          timeZone: rows[0].time_zone,
+          statementTimeout: rows[0].statement,
+          idleTimeout: rows[0].idle,
+        };
       } finally {
         await pool.end();
       }
@@ -240,9 +249,27 @@ describe('tenant-scoped database access', () => {
       await db.pool.query(`ALTER DATABASE "${db.name}" SET default_transaction_isolation = 'serializable'`);
       const url = new URL(roleUrl(db.name, 'worker'));
       url.searchParams.set('options', '-c TimeZone=Asia/Kathmandu');
-      expect(await sessionSettings(url.toString())).toEqual({
+      expect(await sessionSettings(url.toString())).toMatchObject({
         isolation: 'read committed',
         timeZone: 'Asia/Kathmandu',
+      });
+    });
+
+    it('bound how long a statement runs and a transaction stays idle', async () => {
+      const settings = await sessionSettings(roleUrl(db.name, 'app'));
+      expect(settings).toMatchObject({ statementTimeout: '30s', idleTimeout: '1min' });
+    });
+
+    it('let the connection URL change the time limits but not the isolation level', async () => {
+      const url = new URL(roleUrl(db.name, 'worker'));
+      url.searchParams.set(
+        'options',
+        '-c statement_timeout=2min -c idle_in_transaction_session_timeout=5min -c default_transaction_isolation=serializable',
+      );
+      expect(await sessionSettings(url.toString())).toMatchObject({
+        isolation: 'read committed',
+        statementTimeout: '2min',
+        idleTimeout: '5min',
       });
     });
   });

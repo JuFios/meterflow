@@ -69,13 +69,22 @@ export async function inTenantTransaction<T>(
 }
 
 /**
- * Connection settings whose sessions default to READ COMMITTED, whatever the server's or the database's default.
- * Transactions name their level in BEGIN, but single statements outside one (the worker's claim, the API key lookup)
- * run at the session default, and the database's checks of migration 0021 accept writes only at READ COMMITTED.
- * `pg` lets an `options` parameter of the URL replace the `options` setting, so the URL's own options are kept and
- * the default is appended to them.
+ * Time limits of a service session. A statement that runs longer is cancelled, and so is one waiting that long for a
+ * lock, so a stuck query cannot hold a month's billing lock, and stall ingestion of that month, without end. A
+ * session that stays idle inside a transaction is closed, which ends the transaction and its locks. Reconciliation,
+ * the longest statement, takes about 0.4 s on a tenant-month of 410,000 events.
  */
-function readCommittedSessions(variable: string, url: string): { connectionString: string; options: string } {
+export const SERVICE_TIME_LIMITS = '-c statement_timeout=30s -c idle_in_transaction_session_timeout=60s';
+
+/**
+ * Connection settings of a service session: the time limits above, and READ COMMITTED as the default level, whatever
+ * the server's or the database's default. Transactions name their level in BEGIN, but single statements outside one
+ * (the worker's claim, the API key lookup) run at the session default, and the database's checks of migration 0021
+ * accept writes only at READ COMMITTED. `pg` lets an `options` parameter of the URL replace the `options` setting, so
+ * the URL's own options are kept: they come after the time limits, so a deployment can change those, and before the
+ * isolation level, which it cannot.
+ */
+function serviceSessions(variable: string, url: string): { connectionString: string; options: string } {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -85,7 +94,7 @@ function readCommittedSessions(variable: string, url: string): { connectionStrin
   }
   const own = parsed.searchParams.get('options');
   parsed.searchParams.delete('options');
-  const options = [own, '-c default_transaction_isolation=read\\ committed'].filter(Boolean).join(' ');
+  const options = [SERVICE_TIME_LIMITS, own, '-c default_transaction_isolation=read\\ committed'].filter(Boolean).join(' ');
   return { connectionString: parsed.toString(), options };
 }
 
@@ -97,7 +106,7 @@ function readCommittedSessions(variable: string, url: string): { connectionStrin
 export async function connectFromEnv(variable: string, max: number): Promise<Pool> {
   const configured = process.env[variable];
   if (!configured) throw new Error(`${variable} is not set`);
-  const pool = new Pool({ max, ...readCommittedSessions(variable, configured) });
+  const pool = new Pool({ max, ...serviceSessions(variable, configured) });
   try {
     await assertRowSecurityApplies(pool, variable);
   } catch (err) {

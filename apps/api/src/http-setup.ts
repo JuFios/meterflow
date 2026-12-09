@@ -1,5 +1,6 @@
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { json, type NextFunction, type Request, type Response } from 'express';
+import { DatabaseBusyFilter } from './database-busy.filter';
 import { httpMetrics } from './http-metrics';
 import { ApiMetrics } from './metrics';
 import { requestLog } from './request-log.middleware';
@@ -19,4 +20,5 @@ export function configureHttp(app: NestExpressApplication): void {
   // The wrapper keeps the name `jsonParser` off this route's middleware, so Nest still installs its default parser.
   const eventsBody = json({ limit: MAX_EVENTS_BODY });
   app.use('/v1/events', (req: Request, res: Response, next: NextFunction) => eventsBody(req, res, next));
+  app.useGlobalFilters(new DatabaseBusyFilter(app.getHttpAdapter()));
 }
