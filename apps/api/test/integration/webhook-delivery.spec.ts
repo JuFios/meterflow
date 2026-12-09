@@ -1,7 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { DEMO, seedDemo } from '../../src/seed';
 import { TestDispatcher, startDispatcher } from './support/dispatcher';
-import { TestApi, startTestApi } from './support/http';
+import { TestApi, logText, startTestApi } from './support/http';
 import { DEMO_KEYS } from './support/keys';
 import { Receiver, ReceiverStep, startReceiver } from './support/receiver';
 import { TestDatabase, createTestDatabase } from './support/test-db';
@@ -297,7 +297,7 @@ describe('webhook delivery', () => {
         expect(rows).toEqual([{ status: 'succeeded', http_status: 200, last_error: null, attempts: 2 }]);
         expect(hook.received).toHaveLength(2);
         expect(hook.received[1].body).toBe(hook.received[0].body);
-        expect(warn.mock.calls.some((call) => String(call[0]).includes('lease expired'))).toBe(true);
+        expect(warn.mock.calls.some((call) => logText(call[0]).includes('lease expired'))).toBe(true);
       } finally {
         warn.mockRestore();
       }

@@ -98,7 +98,7 @@ export class MonthCloser implements OnModuleInit, OnModuleDestroy {
         });
         (close.acquired && close.value ? result.closed : result.skipped).push(id);
       } catch (e) {
-        this.logger.error(`closing ${month} failed for tenant ${id}: ${(e as Error).message}`);
+        this.logger.error({ msg: `closing ${month} failed for tenant ${id}: ${(e as Error).message}`, tenantId: id });
         result.failed.push(id);
       }
     }

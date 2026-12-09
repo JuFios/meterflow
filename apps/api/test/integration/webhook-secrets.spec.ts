@@ -7,7 +7,7 @@ import { AppModule } from '../../src/app.module';
 import { Db } from '../../src/db';
 import { DEMO, seedDemo } from '../../src/seed';
 import { startDispatcher } from './support/dispatcher';
-import { TestApi, startTestApi } from './support/http';
+import { TestApi, logText, startTestApi } from './support/http';
 import { DEMO_KEYS, TEST_WEBHOOK_KEY } from './support/keys';
 import { TestDatabase, createTestDatabase } from './support/test-db';
 
@@ -150,7 +150,7 @@ describe('webhook secrets', () => {
     }
 
     expect(received).toHaveLength(0);
-    const lines = warn.mock.calls.map((c) => String(c[0]));
+    const lines = warn.mock.calls.map((c) => logText(c[0]));
     expect(lines.some((l) => l.includes(`webhook endpoint ${created.body.id}`))).toBe(true);
     for (const line of lines) {
       expect(line).not.toContain(created.body.secret);

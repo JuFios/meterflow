@@ -312,7 +312,10 @@ export class WebhookDispatcher implements OnModuleInit, OnModuleDestroy {
   private async send(delivery: ClaimedDelivery): Promise<Outcome> {
     const endpoint = await this.endpoint(delivery);
     if (endpoint === null) {
-      this.logger.warn(`webhook endpoint ${delivery.endpoint_id}: secret cannot be decrypted, delivery skipped`);
+      this.logger.warn({
+        msg: `webhook endpoint ${delivery.endpoint_id}: secret cannot be decrypted, delivery skipped`,
+        tenantId: delivery.tenant_id,
+      });
       return { ok: false, code: 'secret_unavailable', httpStatus: null };
     }
 
@@ -393,14 +396,18 @@ export class WebhookDispatcher implements OnModuleInit, OnModuleDestroy {
       );
     });
     if (result.rowCount === 0) {
-      this.logger.warn(`delivery ${delivery.id}: lease expired before the result was recorded; result dropped`);
+      this.logger.warn({
+        msg: `delivery ${delivery.id}: lease expired before the result was recorded; result dropped`,
+        tenantId: delivery.tenant_id,
+      });
     }
     if (!outcome.ok) {
       const status = outcome.httpStatus === null ? '' : ` (HTTP ${outcome.httpStatus})`;
       const fate = lastAttempt ? ', no attempts left' : '';
-      this.logger.warn(
-        `delivery ${delivery.id} to endpoint ${delivery.endpoint_id} failed: ${outcome.code}${status}${fate}`,
-      );
+      this.logger.warn({
+        msg: `delivery ${delivery.id} to endpoint ${delivery.endpoint_id} failed: ${outcome.code}${status}${fate}`,
+        tenantId: delivery.tenant_id,
+      });
     }
   }
 }
