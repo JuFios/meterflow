@@ -10,7 +10,8 @@ const REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
  * Writes one line per request with an allow-list of fields. Headers, query strings and bodies are never
  * logged: they carry API keys, tokens and tenant data. Installed ahead of every other middleware, so requests
  * refused by a body parser or the API key guard are logged too, and the rest of the chain runs inside the
- * request's log context.
+ * request's log context. A successful `GET /health` or `GET /ready` is not logged, so probes do not bury tenant
+ * traffic; a failed or aborted probe is.
  */
 export function requestLog(logger: Logger = new Logger('http')): RequestHandler {
   return (req: Request & { tenantId?: string; requestId?: string }, res: Response, next) => {
@@ -25,12 +26,14 @@ export function requestLog(logger: Logger = new Logger('http')): RequestHandler 
       if (logged) return;
       logged = true;
       const aborted = !res.writableFinished;
-      const route = req.route?.path;
+      const routePath = req.route?.path;
+      const route = typeof routePath === 'string' ? `${req.baseUrl ?? ''}${routePath}` : null;
+      if (!aborted && (route === '/health' || route === '/ready') && res.statusCode >= 200 && res.statusCode < 300) return;
       logger.log({
         msg: 'request',
         method: req.method,
         path: req.originalUrl.split('?')[0],
-        route: typeof route === 'string' ? `${req.baseUrl ?? ''}${route}` : null,
+        route,
         status: aborted ? null : res.statusCode,
         durationMs: Number(process.hrtime.bigint() - started) / 1e6,
         aborted,

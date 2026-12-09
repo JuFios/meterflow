@@ -1,5 +1,6 @@
 import { request as httpRequest } from 'node:http';
 import { CustomersService } from '../../src/customers.service';
+import { Db } from '../../src/db';
 import { DEMO, seedDemo } from '../../src/seed';
 import { TestApi, startTestApi } from './support/http';
 import { DEMO_KEYS } from './support/keys';
@@ -100,11 +101,11 @@ describe('request log', () => {
   });
 
   it('uses a well-formed incoming request id and replaces a malformed one', async () => {
-    const kept = await api.request('GET', '/health', { headers: { 'x-request-id': 'abc-123' } });
+    const kept = await api.request('GET', '/v1/customers', { headers: { 'x-request-id': 'abc-123' } });
     expect(kept.headers.get('x-request-id')).toBe('abc-123');
 
     for (const bad of ['bad id!', 'x'.repeat(65), '{"status":500}']) {
-      const replaced = await api.request('GET', '/health', { headers: { 'x-request-id': bad } });
+      const replaced = await api.request('GET', '/v1/customers', { headers: { 'x-request-id': bad } });
       expect(replaced.headers.get('x-request-id')).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
     }
     await settle();
@@ -184,6 +185,29 @@ describe('request log', () => {
       .filter((line) => line.startsWith('{'))
       .map((line) => JSON.parse(line) as Record<string, unknown>);
     expect(lines.find((line) => line.level === 'error')).toMatchObject({ requestId: 'boom-1', tenantId: DEMO.acme });
+  });
+
+  it('leaves successful probes out of the request log', async () => {
+    expect((await api.request('GET', '/health')).status).toBe(200);
+    expect((await api.request('GET', '/ready')).status).toBe(200);
+    expect((await api.request('GET', '/health?x=1')).status).toBe(200);
+    expect((await api.request('GET', '/v1/customers', { key: DEMO_KEYS.acme })).status).toBe(200);
+    await settle();
+
+    const lines = requestLines();
+    expect(lines.filter((line) => line.path === '/health' || line.path === '/ready')).toEqual([]);
+    expect(lines.find((line) => line.path === '/v1/customers')).toMatchObject({ status: 200 });
+  });
+
+  it('logs a probe that failed', async () => {
+    jest.spyOn(api.get(Db), 'ping').mockRejectedValue(new Error('down'));
+
+    expect((await api.request('GET', '/ready')).status).toBe(503);
+    await settle();
+
+    const lines = requestLines().filter((line) => line.path === '/ready');
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ path: '/ready', status: 503 });
   });
 
   it('writes only valid JSON lines', async () => {
