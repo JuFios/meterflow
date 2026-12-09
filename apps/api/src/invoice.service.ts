@@ -97,7 +97,10 @@ export class InvoiceService {
     const results: RunResult['results'] = [];
     for (const customerId of customers) {
       const result = await this.db.withTenant(tenantId, async (q) => {
-        await lockPeriodExclusive(q, tenantId, start);
+        // Issuing takes the month's exclusive lock, so an event of the month is either on the invoice or marked late.
+        // A draft of a month still running does not: the next run recomputes it, and taking the lock would stall
+        // ingestion of the month once per customer. `ended` comes from the database clock, which only moves forward.
+        if (ended) await lockPeriodExclusive(q, tenantId, start);
         if (options.leaveVoided) {
           // Checked under the period lock, which a void takes too: no void commits between this check and the
           // invoice written below, so a voided customer is either seen here or voided only after this run.
@@ -123,7 +126,11 @@ export class InvoiceService {
             FOR UPDATE`,
           [tenantId, customerId, period.start],
         );
-        // A guard only: a void takes the period lock held here, so it cannot land between the insert and this lock.
+        // A guard only: a void takes the period lock, held here when the month has ended, so it cannot land between
+        // the insert and this lock. A draft run holds no period lock, but a month still running has no issued
+        // invoice to void. A draft run that started before the month ended and reaches a customer only after another
+        // run issued and a void voided its invoice writes a new draft instead; the month close then bills it again, as
+        // it would after a run by hand.
         if (current.rows.length === 0) throw new ConflictException('the invoice changed while billing; run again');
         const invoiceId = Number(current.rows[0].id);
         if (current.rows[0].status === 'issued') {

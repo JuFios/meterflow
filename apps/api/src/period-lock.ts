@@ -3,9 +3,10 @@ import { Queryable } from './db';
 /**
  * Transaction-scoped advisory locks per (tenant, UTC month), the one place that builds the lock key.
  *
- * Ingestion takes the shared lock of each month it writes events for; every transaction that writes a billing
- * document for a month takes the exclusive lock of that month as its first statement. So an event either commits
- * before the document reads usage (and is billed) or waits, then sees the issued invoice (and is marked late).
+ * Ingestion takes the shared lock of each month it writes events for; every transaction that issues, adjusts or
+ * voids a billing document of a month that has ended takes the exclusive lock of that month as its first statement.
+ * So an event either commits before the document reads usage (and is billed) or waits, then sees the issued invoice
+ * (and is marked late). Drafts of a month still running take no period lock: they are recomputed by the next run.
  *
  * No deadlock: ingestion holds only shared period locks, taken in month order, plus row locks on usage_daily and
  * the idempotency index. A document transaction holds one exclusive period lock plus row locks on invoices,
