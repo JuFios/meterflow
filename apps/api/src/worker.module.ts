@@ -26,7 +26,9 @@ import { WorkerDb } from './worker-db';
   providers: [
     {
       provide: WorkerDb,
-      useFactory: (config: WebhookDeliveryConfig) => WorkerDb.connect(config.batchSize + 2),
+      // Attempts hold a connection only while reading an endpoint or recording a result; one more for the claim and
+      // one the month close holds for its lock.
+      useFactory: (config: WebhookDeliveryConfig) => WorkerDb.connect(config.batchSize + 3),
       inject: [WEBHOOK_DELIVERY_CONFIG],
     },
     { provide: Db, useFactory: () => Db.connect() },

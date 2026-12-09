@@ -21,12 +21,16 @@ export interface CloseResult {
   month: string;
   closed: string[];
   failed: string[];
+  /** Tenants another worker was closing at that moment. */
+  skipped: string[];
 }
 
 /**
  * Closes each month once it has ended: shortly after start and then every `intervalMs` it bills the last ended month
- * (by the database clock) for every tenant that has no close row for it, then records the close. The billing run is
- * idempotent, so two workers closing the same month issue each invoice once. A tenant whose run fails is logged by id
+ * (by the database clock) for every tenant that has no close row for it, then records the close. One worker at a time
+ * closes a tenant's month: it holds a session-level advisory lock for the tenant and month meanwhile, and another
+ * worker skips that tenant instead of billing it a second time. The billing run is idempotent anyway, so even two
+ * workers closing the same month issue each invoice once; the lock saves the work. A tenant whose run fails is logged by id
  * and tried again on the next tick; the others are closed meanwhile. A customer whose invoice of the month was voided
  * is left out, also when the void raced the close: billing it again stays the tenant's decision, as do older months.
  */
@@ -72,18 +76,27 @@ export class MonthCloser implements OnModuleInit, OnModuleDestroy {
         ORDER BY t.id`,
       [periodStart],
     );
-    const result: CloseResult = { month, closed: [], failed: [] };
+    const result: CloseResult = { month, closed: [], failed: [], skipped: [] };
     for (const { id } of rows) {
       if (this.stopped) break;
       try {
-        await this.invoices.run(id, month, { leaveVoided: true });
-        await this.db.withTenant(id, (q) =>
-          q.query('INSERT INTO billing_closes (tenant_id, period_start) VALUES ($1, $2) ON CONFLICT DO NOTHING', [
-            id,
-            periodStart,
-          ]),
-        );
-        result.closed.push(id);
+        const close = await this.workerDb.withSessionLock(`billing-close/${id}/${month}`, async () => {
+          // Another worker may have closed the tenant between the list above and taking the lock.
+          const done = await this.workerDb.queue(
+            'SELECT 1 FROM billing_closes WHERE tenant_id = $1 AND period_start = $2',
+            [id, periodStart],
+          );
+          if (done.rowCount !== 0) return false;
+          await this.invoices.run(id, month, { leaveVoided: true });
+          await this.db.withTenant(id, (q) =>
+            q.query('INSERT INTO billing_closes (tenant_id, period_start) VALUES ($1, $2) ON CONFLICT DO NOTHING', [
+              id,
+              periodStart,
+            ]),
+          );
+          return true;
+        });
+        (close.acquired && close.value ? result.closed : result.skipped).push(id);
       } catch (e) {
         this.logger.error(`closing ${month} failed for tenant ${id}: ${(e as Error).message}`);
         result.failed.push(id);

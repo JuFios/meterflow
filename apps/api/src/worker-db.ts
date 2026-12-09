@@ -45,6 +45,47 @@ export class WorkerDb implements OnApplicationShutdown {
     }
   }
 
+  /**
+   * Runs `fn` while holding the session-level advisory lock named by `key`, if no other session holds it; otherwise
+   * returns `{ acquired: false }` without running it. The lock lives on one connection set aside for the whole call,
+   * so it is released when `fn` ends, and also by Postgres if the process or the connection dies. A connection whose
+   * unlock failed is destroyed instead of being reused, so the lock cannot outlive the call on a pooled connection.
+   */
+  async withSessionLock<T>(
+    key: string,
+    fn: () => Promise<T>,
+  ): Promise<{ acquired: true; value: T } | { acquired: false }> {
+    const client = await this.pool.connect();
+    let broken: Error | undefined;
+    // A connection that ends while it is checked out (the server restarts or terminates it) emits 'error' on the
+    // client, and the pool listens only to idle ones: without this listener the process would crash. The unlock then
+    // fails and the client is destroyed; the server has released the lock with the session.
+    const onError = (err: Error): void => {
+      broken ??= err;
+    };
+    client.on('error', onError);
+    try {
+      const { rows } = await client.query<{ locked: boolean }>(
+        'SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS locked',
+        [key],
+      );
+      if (!rows[0].locked) return { acquired: false };
+      try {
+        return { acquired: true, value: await fn() };
+      } finally {
+        await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [key]).catch((err: Error) => {
+          broken = err;
+        });
+      }
+    } catch (err) {
+      broken ??= err as Error;
+      throw err;
+    } finally {
+      client.off('error', onError);
+      client.release(broken);
+    }
+  }
+
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;

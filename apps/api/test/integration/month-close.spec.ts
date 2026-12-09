@@ -153,6 +153,73 @@ describe('month close', () => {
     expect(await closeRows(month)).toEqual([DEMO.acme, DEMO.globex]);
   });
 
+  /** Makes `run` of a stack wait until `open` is called; `calls` lists the tenants it was called for. */
+  function gateRuns(s: Stack): { calls: string[]; open(): void } {
+    const original = s.invoices.run.bind(s.invoices);
+    const calls: string[] = [];
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    jest.spyOn(s.invoices, 'run').mockImplementation(async (tenantId, m, options) => {
+      calls.push(tenantId);
+      await gate;
+      return original(tenantId, m, options);
+    });
+    return { calls, open };
+  }
+
+  async function until(condition: () => boolean, what: string): Promise<void> {
+    const deadline = Date.now() + 5000;
+    while (!condition()) {
+      if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
+
+  it('two workers closing at once bill each tenant on one of them only', async () => {
+    const month = await previousMonth();
+    const a = stack();
+    const b = stack();
+    const gateA = gateRuns(a);
+    const gateB = gateRuns(b);
+
+    const ticks = Promise.all([a.closer.tick(), b.closer.tick()]);
+    await until(() => gateA.calls.length + gateB.calls.length === 2, 'both workers to start a tenant');
+    gateA.open();
+    gateB.open();
+    const [ra, rb] = await ticks;
+
+    expect([...gateA.calls, ...gateB.calls].sort()).toEqual([DEMO.acme, DEMO.globex]);
+    expect([...ra.closed, ...rb.closed].sort()).toEqual([DEMO.acme, DEMO.globex]);
+    expect([...ra.skipped, ...rb.skipped].sort()).toEqual([DEMO.acme, DEMO.globex]);
+    expect([...ra.failed, ...rb.failed]).toEqual([]);
+    expect(await closeRows(month)).toEqual([DEMO.acme, DEMO.globex]);
+  });
+
+  it('a worker that dies while closing a tenant leaves it to another worker', async () => {
+    const month = await previousMonth();
+    const a = stack();
+    const gateA = gateRuns(a);
+    const ticking = a.closer.tick();
+    await until(() => gateA.calls.length === 1, 'the first worker to start a tenant');
+
+    // The first worker's connection ends, as when its process dies: Postgres releases its lock.
+    const { rowCount } = await db.pool.query(
+      `SELECT pg_terminate_backend(pid) FROM pg_locks
+        WHERE locktype = 'advisory' AND granted AND database = (SELECT oid FROM pg_database WHERE datname = $1)`,
+      [db.name],
+    );
+    expect(rowCount).toBe(1);
+
+    const second = await stack().closer.tick();
+    expect(second.closed).toContain(gateA.calls[0]);
+
+    gateA.open();
+    await ticking;
+    const issued = await invoicesOf(month);
+    expect(issued.map((i) => i.customer_id).sort()).toEqual([...customers].sort());
+    expect(await closeRows(month)).toEqual([DEMO.acme, DEMO.globex]);
+  });
+
   it('a month billed by hand and then voided is not billed again by the close', async () => {
     const month = await previousMonth();
     const { closer, invoices } = stack();
