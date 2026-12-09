@@ -1,0 +1,11 @@
+-- Indexes events by customer and time (found issue 21). A usage range reads its whole UTC days from usage_daily and
+-- only the partial days at either end from usage_events; without this index Postgres found those few events by
+-- scanning every event of the tenant (or the whole table) and filtering the customer afterwards, so the cost of one
+-- customer's query grew with everyone else's events.
+-- Not covering (no INCLUDE of meter and quantity): an edge holds at most a day of one customer's events, so reading
+-- them from the table is cheap, and a covering index would roughly double the index's size.
+-- No (tenant_id, occurred_at) index for the tenant-wide month that reconciliation reads: that report runs rarely,
+-- reads a large share of the tenant's events anyway, and every index adds work to each ingested event.
+-- Building the index locks usage_events against writes (reads continue) until the migration commits; on a large live
+-- table it would be built with CREATE INDEX CONCURRENTLY outside the migration first.
+CREATE INDEX usage_events_customer_time_idx ON usage_events (tenant_id, customer_id, occurred_at);
