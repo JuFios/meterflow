@@ -46,14 +46,35 @@ export async function inTenantTransaction<T>(
 }
 
 /**
+ * Connection settings whose sessions default to READ COMMITTED, whatever the server's or the database's default.
+ * Transactions name their level in BEGIN, but single statements outside one (the worker's claim, the API key lookup)
+ * run at the session default, and the database's checks of migration 0021 accept writes only at READ COMMITTED.
+ * `pg` lets an `options` parameter of the URL replace the `options` setting, so the URL's own options are kept and
+ * the default is appended to them.
+ */
+function readCommittedSessions(variable: string, url: string): { connectionString: string; options: string } {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    // Not echoing the value: it carries the password.
+    throw new Error(`${variable} must be a postgres:// URL`);
+  }
+  const own = parsed.searchParams.get('options');
+  parsed.searchParams.delete('options');
+  const options = [own, '-c default_transaction_isolation=read\\ committed'].filter(Boolean).join(' ');
+  return { connectionString: parsed.toString(), options };
+}
+
+/**
  * Opens a pool from a connection URL in the environment and refuses it if its role is a superuser or has
  * BYPASSRLS: row-level security would not apply to it, so the database's line of tenant isolation would be
  * silently off (for example with an old configuration that still points at the schema owner).
  */
 export async function connectFromEnv(variable: string, max: number): Promise<Pool> {
-  const connectionString = process.env[variable];
-  if (!connectionString) throw new Error(`${variable} is not set`);
-  const pool = new Pool({ connectionString, max });
+  const configured = process.env[variable];
+  if (!configured) throw new Error(`${variable} is not set`);
+  const pool = new Pool({ max, ...readCommittedSessions(variable, configured) });
   try {
     await assertRowSecurityApplies(pool, variable);
   } catch (err) {

@@ -1,7 +1,7 @@
 import { randomBytes } from 'crypto';
 import { Pool } from 'pg';
 import { parseApiKey } from '../../src/api-key';
-import { Db, assertRowSecurityApplies } from '../../src/db';
+import { Db, assertRowSecurityApplies, connectFromEnv } from '../../src/db';
 import { DEMO, DEMO_KEYS, seedDemo } from '../../src/seed';
 import { TestDatabase, createTestDatabase, roleUrl } from './support/test-db';
 
@@ -157,5 +157,50 @@ describe('tenant-scoped database access', () => {
       if (previous === undefined) delete process.env.DATABASE_URL;
       else process.env.DATABASE_URL = previous;
     }
+  });
+
+  describe('service pools', () => {
+    const variable = 'METERFLOW_TEST_SERVICE_URL';
+
+    afterEach(async () => {
+      delete process.env[variable];
+      await db.pool.query(`ALTER DATABASE "${db.name}" RESET default_transaction_isolation`);
+    });
+
+    async function sessionSettings(url: string): Promise<{ isolation: string; timeZone: string }> {
+      process.env[variable] = url;
+      const pool = await connectFromEnv(variable, 1);
+      try {
+        const { rows } = await pool.query<{ isolation: string; time_zone: string }>(
+          `SELECT current_setting('transaction_isolation') AS isolation, current_setting('TimeZone') AS time_zone`,
+        );
+        return { isolation: rows[0].isolation, timeZone: rows[0].time_zone };
+      } finally {
+        await pool.end();
+      }
+    }
+
+    it('run single statements at read committed when the database default is serializable', async () => {
+      await db.pool.query(`ALTER DATABASE "${db.name}" SET default_transaction_isolation = 'serializable'`);
+      const { isolation } = await sessionSettings(roleUrl(db.name, 'worker'));
+      expect(isolation).toBe('read committed');
+    });
+
+    it('refuse a value that is not a URL without echoing it', async () => {
+      process.env[variable] = 'host=localhost password=s3cret-value';
+      const failure = connectFromEnv(variable, 1);
+      await expect(failure).rejects.toThrow(`${variable} must be a postgres:// URL`);
+      await expect(failure).rejects.not.toThrow(/s3cret-value/);
+    });
+
+    it('keep the options of the connection URL', async () => {
+      await db.pool.query(`ALTER DATABASE "${db.name}" SET default_transaction_isolation = 'serializable'`);
+      const url = new URL(roleUrl(db.name, 'worker'));
+      url.searchParams.set('options', '-c TimeZone=Asia/Kathmandu');
+      expect(await sessionSettings(url.toString())).toEqual({
+        isolation: 'read committed',
+        timeZone: 'Asia/Kathmandu',
+      });
+    });
   });
 });
