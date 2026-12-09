@@ -19,9 +19,15 @@ interface SubscriptionRow {
 
 const MICROS_PER_DAY = 86_400_000_000n;
 const MAX_PLAN_ID_LENGTH = 64;
+/**
+ * How far ahead of the database clock a plan change must take effect. It exceeds the event tolerance (5 minutes) by
+ * more than the idle-in-transaction limit the change sets for its own transaction (1 minute); see `write`.
+ */
+export const PLAN_CHANGE_MARGIN_MINUTES = 10;
+/** The change's own idle-in-transaction limit, set in the transaction so a connection's settings cannot loosen it. */
+export const PLAN_CHANGE_IDLE_LIMIT_SECONDS = 60;
 
-const EFFECTIVE_AT_MESSAGE =
-  'effectiveAt must be an RFC 3339 instant with an offset at midnight UTC, more than 5 minutes ahead';
+const EFFECTIVE_AT_MESSAGE = `effectiveAt must be an RFC 3339 instant with an offset at midnight UTC, more than ${PLAN_CHANGE_MARGIN_MINUTES} minutes ahead`;
 const CONCURRENT_MESSAGE = 'the subscription changed concurrently; retry';
 
 // SQLSTATE of an exclusion constraint violation and of a foreign key violation.
@@ -84,8 +90,8 @@ export class SubscriptionsService {
     await this.customers.get(tenantId, customerId);
     if (!validPlanId(planId)) throw new BadRequestException('planId must be a string of 1 to 64 characters');
     if (!validEffectiveAt(effectiveAt)) throw new BadRequestException(EFFECTIVE_AT_MESSAGE);
-    return this.write(tenantId, customerId, async (q) => {
-      await this.requireFuture(q, effectiveAt);
+    return this.write(tenantId, customerId, effectiveAt, async (q) => {
+      await this.requireFuture(q, effectiveAt, 'now()');
       const plan = await q.query(`SELECT 1 FROM plans WHERE tenant_id = $1 AND id = $2`, [tenantId, planId]);
       if (plan.rows.length === 0) throw new BadRequestException('unknown plan');
       const covering = await this.lockCovering(q, tenantId, customerId, effectiveAt);
@@ -103,8 +109,8 @@ export class SubscriptionsService {
   async cancel(tenantId: string, customerId: string, effectiveAt: unknown): Promise<Subscription> {
     await this.customers.get(tenantId, customerId);
     if (!validEffectiveAt(effectiveAt)) throw new BadRequestException(EFFECTIVE_AT_MESSAGE);
-    return this.write(tenantId, customerId, async (q) => {
-      await this.requireFuture(q, effectiveAt);
+    return this.write(tenantId, customerId, effectiveAt, async (q) => {
+      await this.requireFuture(q, effectiveAt, 'now()');
       const covering = await this.lockCovering(q, tenantId, customerId, effectiveAt);
       await this.refuseLaterChange(q, tenantId, customerId, effectiveAt);
       if (covering === undefined) throw new ConflictException('no subscription is active at effectiveAt');
@@ -122,15 +128,24 @@ export class SubscriptionsService {
   private async write(
     tenantId: string,
     customerId: string,
+    effectiveAt: string,
     fn: (q: Queryable) => Promise<Subscription>,
   ): Promise<Subscription> {
     try {
       return await this.db.withTenant(tenantId, async (q) => {
+        await q.query(`SET LOCAL idle_in_transaction_session_timeout = '${PLAN_CHANGE_IDLE_LIMIT_SECONDS}s'`);
         await q.query(`SELECT pg_advisory_xact_lock(hashtextextended('subscriptions/' || $1 || '/' || $2, 0))`, [
           tenantId,
           customerId,
         ]);
-        return fn(q);
+        const result = await fn(q);
+        // Checked again as the last statement, against the clock rather than the transaction's start: between it and
+        // COMMIT only the idle-in-transaction limit set above can pass, so when the change becomes visible its midnight
+        // is still more than the event tolerance ahead. An ingestion that classified events against the old
+        // subscription read before this commit, and accepts events only up to the tolerance ahead of its own start, so
+        // none of them can be at or after the new subscription's start.
+        await this.requireFuture(q, effectiveAt, 'clock_timestamp()');
+        return result;
       });
     } catch (err) {
       const code = (err as { code?: unknown } | null)?.code;
@@ -140,11 +155,12 @@ export class SubscriptionsService {
     }
   }
 
-  // The database clock is the only clock, so API instances never disagree about what is in the future.
-  private async requireFuture(q: Queryable, effectiveAt: string): Promise<void> {
+  // The database clock is the only clock, so API instances never disagree about what is in the future. `now()` is
+  // the transaction's start, for the early answer; `clock_timestamp()` the moment of the statement, for the last check.
+  private async requireFuture(q: Queryable, effectiveAt: string, clock: 'now()' | 'clock_timestamp()'): Promise<void> {
     const { rows } = await q.query<{ future: boolean }>(
-      `SELECT $1::timestamptz > now() + interval '5 minutes' AS future`,
-      [effectiveAt],
+      `SELECT $1::timestamptz > ${clock} + make_interval(mins => $2::int) AS future`,
+      [effectiveAt, PLAN_CHANGE_MARGIN_MINUTES],
     );
     if (!rows[0].future) throw new BadRequestException(EFFECTIVE_AT_MESSAGE);
   }
