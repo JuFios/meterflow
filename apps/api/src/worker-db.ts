@@ -1,6 +1,6 @@
 import { OnApplicationShutdown } from '@nestjs/common';
 import type { Pool, QueryResult, QueryResultRow } from 'pg';
-import { Queryable, connectFromEnv, inTenantTransaction } from './db';
+import { Queryable, checkOut, connectFromEnv, inTenantTransaction } from './db';
 
 /**
  * The webhook dispatcher's connection, as the worker role. The outbox and the deliveries queue hold the messages of
@@ -28,7 +28,7 @@ export class WorkerDb implements OnApplicationShutdown {
 
   /** Runs `fn` in one READ COMMITTED transaction without a tenant scope, for the cross-tenant queue only. */
   async transaction<T>(fn: (q: Queryable) => Promise<T>): Promise<T> {
-    const client = await this.pool.connect();
+    const { client, release } = await checkOut(this.pool);
     let broken: Error | undefined;
     try {
       await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
@@ -41,7 +41,7 @@ export class WorkerDb implements OnApplicationShutdown {
       });
       throw err;
     } finally {
-      client.release(broken);
+      release(broken);
     }
   }
 
@@ -55,15 +55,10 @@ export class WorkerDb implements OnApplicationShutdown {
     key: string,
     fn: () => Promise<T>,
   ): Promise<{ acquired: true; value: T } | { acquired: false }> {
-    const client = await this.pool.connect();
+    // If the server ends the connection meanwhile, the unlock fails and the connection is destroyed; the server has
+    // released the lock with the session.
+    const { client, release } = await checkOut(this.pool);
     let broken: Error | undefined;
-    // A connection that ends while it is checked out (the server restarts or terminates it) emits 'error' on the
-    // client, and the pool listens only to idle ones: without this listener the process would crash. The unlock then
-    // fails and the client is destroyed; the server has released the lock with the session.
-    const onError = (err: Error): void => {
-      broken ??= err;
-    };
-    client.on('error', onError);
     try {
       const { rows } = await client.query<{ locked: boolean }>(
         'SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS locked',
@@ -81,8 +76,7 @@ export class WorkerDb implements OnApplicationShutdown {
       broken ??= err as Error;
       throw err;
     } finally {
-      client.off('error', onError);
-      client.release(broken);
+      release(broken);
     }
   }
 

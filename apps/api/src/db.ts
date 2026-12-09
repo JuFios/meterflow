@@ -4,6 +4,29 @@ import { Pool, PoolClient } from 'pg';
 /** What code running inside a tenant transaction may do: run statements, nothing else. */
 export type Queryable = Pick<PoolClient, 'query'>;
 
+/**
+ * Checks a connection out of the pool for several statements. While a connection is checked out the pool stops
+ * listening to it, and a connection the server ends then (a restart, a failover, an administrator) emits 'error': with
+ * no listener that crashes the process. Here the error is kept instead; the running statement fails with it anyway,
+ * and `release` destroys such a connection rather than handing it to the next caller. Pass a release error to destroy
+ * a connection for another reason (a failed ROLLBACK or unlock).
+ */
+export async function checkOut(pool: Pool): Promise<{ client: PoolClient; release: (err?: Error) => void }> {
+  const client = await pool.connect();
+  let lost: Error | undefined;
+  const onError = (err: Error): void => {
+    lost ??= err;
+  };
+  client.on('error', onError);
+  return {
+    client,
+    release: (err) => {
+      client.off('error', onError);
+      client.release(err ?? lost);
+    },
+  };
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
@@ -26,7 +49,7 @@ export async function inTenantTransaction<T>(
   opts: { readOnlySnapshot?: boolean } = {},
 ): Promise<T> {
   if (typeof tenantId !== 'string' || !UUID.test(tenantId)) throw new Error('tenant id must be a UUID');
-  const client = await pool.connect();
+  const { client, release } = await checkOut(pool);
   let broken: Error | undefined;
   try {
     const begin = opts.readOnlySnapshot ? 'REPEATABLE READ READ ONLY' : 'READ COMMITTED';
@@ -41,7 +64,7 @@ export async function inTenantTransaction<T>(
     });
     throw err;
   } finally {
-    client.release(broken);
+    release(broken);
   }
 }
 

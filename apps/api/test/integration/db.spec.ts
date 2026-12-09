@@ -1,7 +1,8 @@
 import { randomBytes } from 'crypto';
 import { Pool } from 'pg';
 import { parseApiKey } from '../../src/api-key';
-import { Db, assertRowSecurityApplies, connectFromEnv } from '../../src/db';
+import { Db, assertRowSecurityApplies, connectFromEnv, inTenantTransaction } from '../../src/db';
+import { WorkerDb } from '../../src/worker-db';
 import { DEMO, DEMO_KEYS, seedDemo } from '../../src/seed';
 import { TestDatabase, createTestDatabase, roleUrl } from './support/test-db';
 
@@ -157,6 +158,48 @@ describe('tenant-scoped database access', () => {
       if (previous === undefined) delete process.env.DATABASE_URL;
       else process.env.DATABASE_URL = previous;
     }
+  });
+
+  describe('a connection lost inside a transaction', () => {
+    // Postgres ends the session (a restart, a failover, an administrator) while the transaction is running.
+    async function terminateLater(applicationName: string): Promise<void> {
+      for (let i = 0; i < 100; i++) {
+        const { rowCount } = await db.pool.query(
+          `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = $1 AND state = 'active'`,
+          [applicationName],
+        );
+        if (rowCount) return;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      throw new Error('the transaction never started');
+    }
+
+    it('rejects the tenant transaction instead of crashing, and the pool recovers', async () => {
+      const pool = new Pool({ connectionString: roleUrl(db.name, 'app'), max: 1, application_name: 'lost-tenant' });
+      try {
+        const running = inTenantTransaction(pool, DEMO.acme, (q) => q.query('SELECT pg_sleep(10)'));
+        await terminateLater('lost-tenant');
+        await expect(running).rejects.toThrow();
+        const again = await inTenantTransaction(pool, DEMO.acme, (q) => q.query<{ one: number }>('SELECT 1 AS one'));
+        expect(again.rows[0].one).toBe(1);
+      } finally {
+        await pool.end();
+      }
+    });
+
+    it('rejects the worker transaction instead of crashing, and the pool recovers', async () => {
+      const pool = new Pool({ connectionString: roleUrl(db.name, 'worker'), max: 1, application_name: 'lost-worker' });
+      const workerDb = new WorkerDb(pool);
+      try {
+        const running = workerDb.transaction((q) => q.query('SELECT pg_sleep(10)'));
+        await terminateLater('lost-worker');
+        await expect(running).rejects.toThrow();
+        const again = await workerDb.transaction((q) => q.query<{ one: number }>('SELECT 1 AS one'));
+        expect(again.rows[0].one).toBe(1);
+      } finally {
+        await workerDb.close();
+      }
+    });
   });
 
   describe('service pools', () => {
