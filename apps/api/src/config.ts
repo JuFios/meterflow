@@ -136,3 +136,16 @@ export function loadDestinationPolicy(env: NodeJS.ProcessEnv = process.env): Des
     allowPrivateAddresses: booleanFlag(env, 'WEBHOOK_ALLOW_PRIVATE_ADDRESSES'),
   };
 }
+
+export interface WorkerMetricsConfig {
+  /** Port of the worker's metrics endpoint; 0 runs no server. */
+  port: number;
+}
+
+/** Injection token of the worker's metrics server settings. */
+export const WORKER_METRICS_CONFIG = Symbol('WORKER_METRICS_CONFIG');
+
+/** The worker's metrics endpoint: `WORKER_METRICS_PORT` (0-65535, default 9464; 0 turns the server off). */
+export function loadWorkerMetricsConfig(env: NodeJS.ProcessEnv = process.env): WorkerMetricsConfig {
+  return { port: intInRange(env, 'WORKER_METRICS_PORT', 9464, 0, 65_535) };
+}

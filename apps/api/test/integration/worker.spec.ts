@@ -3,7 +3,7 @@ import { MODULE_METADATA } from '@nestjs/common/constants';
 import { forwardRef } from '@nestjs/common';
 import { AppModule } from '../../src/app.module';
 import { Pool } from 'pg';
-import { MONTH_CLOSE_CONFIG, WEBHOOK_DELIVERY_CONFIG, WEBHOOK_SECRET_KEY } from '../../src/config';
+import { MONTH_CLOSE_CONFIG, WEBHOOK_DELIVERY_CONFIG, WEBHOOK_SECRET_KEY, WORKER_METRICS_CONFIG } from '../../src/config';
 import { Db } from '../../src/db';
 import { MonthCloser } from '../../src/month-close';
 import { DEMO, seedDemo } from '../../src/seed';
@@ -104,6 +104,8 @@ describe('webhook worker', () => {
       .useValue({ pollIntervalMs: 100, timeoutMs: 5000, batchSize: 20, endpointConcurrency: 5 })
       .overrideProvider(WEBHOOK_DESTINATION_POLICY)
       .useValue({ allowHttp: true, allowPrivateAddresses: true })
+      .overrideProvider(WORKER_METRICS_CONFIG)
+      .useValue({ port: 0 })
       .compile();
     workers.push(worker);
     await worker.init();

@@ -1,4 +1,5 @@
 import { Pool } from 'pg';
+import { DeliveryMetrics } from '../../../src/metrics';
 import { WebhookDispatcher } from '../../../src/webhook-dispatcher';
 import { WorkerDb } from '../../../src/worker-db';
 import { TEST_WEBHOOK_KEY } from './keys';
@@ -39,6 +40,8 @@ export async function startDispatcher(
     endpointConcurrency?: number;
     pollIntervalMs?: number;
     destinations?: DestinationOptions;
+    /** Where the dispatcher counts attempts and outcomes; omitted, it counts into a registry of its own. */
+    metrics?: DeliveryMetrics;
   } = {},
 ): Promise<TestDispatcher> {
   const batchSize = opts.batchSize ?? 20;
@@ -57,7 +60,7 @@ export async function startDispatcher(
   const dispatcher = new WebhookDispatcher(workerDb, TEST_WEBHOOK_KEY, config, {
     allowHttp: opts.destinations?.allowHttp ?? true,
     allowPrivateAddresses: opts.destinations?.allowPrivateAddresses ?? true,
-  });
+  }, opts.metrics ?? new DeliveryMetrics());
   return {
     async runOnce() {
       await dispatcher.dispatchOnce();

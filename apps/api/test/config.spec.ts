@@ -5,6 +5,7 @@ import {
   loadTenantLimits,
   loadWebhookDeliveryConfig,
   loadWebhookSecretKey,
+  loadWorkerMetricsConfig,
 } from '../src/config';
 
 describe('loadWebhookSecretKey', () => {
@@ -146,5 +147,20 @@ describe('loadDestinationPolicy', () => {
     expect(() => loadDestinationPolicy({ WEBHOOK_ALLOW_PRIVATE_ADDRESSES: value })).toThrow(
       'WEBHOOK_ALLOW_PRIVATE_ADDRESSES',
     );
+  });
+});
+
+describe('loadWorkerMetricsConfig', () => {
+  it('defaults to port 9464', () => {
+    expect(loadWorkerMetricsConfig({})).toEqual({ port: 9464 });
+  });
+
+  it('reads the port and accepts 0, which turns the server off', () => {
+    expect(loadWorkerMetricsConfig({ WORKER_METRICS_PORT: '9100' })).toEqual({ port: 9100 });
+    expect(loadWorkerMetricsConfig({ WORKER_METRICS_PORT: '0' })).toEqual({ port: 0 });
+  });
+
+  it.each(['abc', '70000', '-1', '1.5'])('rejects %s', (value) => {
+    expect(() => loadWorkerMetricsConfig({ WORKER_METRICS_PORT: value })).toThrow('WORKER_METRICS_PORT');
   });
 });

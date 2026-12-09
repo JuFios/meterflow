@@ -1,3 +1,4 @@
+import { DeliveryMetrics } from '../src/metrics';
 import { WebhookDispatcher } from '../src/webhook-dispatcher';
 import { WorkerDb } from '../src/worker-db';
 
@@ -38,6 +39,7 @@ describe('WebhookDispatcher scheduling', () => {
       Buffer.alloc(32),
       { pollIntervalMs: 100, timeoutMs: 1000, batchSize: 3, endpointConcurrency: 3 },
       { allowHttp: false, allowPrivateAddresses: false },
+      new DeliveryMetrics(),
     );
   });
 

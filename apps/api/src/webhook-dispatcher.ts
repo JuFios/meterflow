@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { signWebhook } from '@meterflow/billing-core';
 import { WEBHOOK_DELIVERY_CONFIG, WEBHOOK_SECRET_KEY, WebhookDeliveryConfig } from './config';
+import { DeliveryMetrics } from './metrics';
 import { openSecret, webhookSecretAad } from './secret-box';
 import { DestinationPolicy, WEBHOOK_DESTINATION_POLICY, checkEndpointUrl } from './webhook-destination';
 import { retryDelaySeconds } from './webhook-retry';
@@ -161,6 +162,7 @@ export class WebhookDispatcher implements OnModuleInit, OnModuleDestroy {
     @Inject(WEBHOOK_SECRET_KEY) private readonly key: Buffer,
     @Inject(WEBHOOK_DELIVERY_CONFIG) private readonly config: WebhookDeliveryConfig,
     @Inject(WEBHOOK_DESTINATION_POLICY) private readonly policy: DestinationPolicy,
+    private readonly metrics: DeliveryMetrics,
   ) {}
 
   /** Starts sending: the first claim comes after `pollIntervalMs`, then `fill` keeps the slots busy. */
@@ -253,17 +255,20 @@ export class WebhookDispatcher implements OnModuleInit, OnModuleDestroy {
    * attempt is counted here, so an attempt whose dispatcher died still counts.
    */
   private async claim(limit: number): Promise<ClaimedDelivery[]> {
-    return this.workerDb.transaction(async (q) => {
+    const { swept, rows } = await this.workerDb.transaction(async (q) => {
       await q.query(CLAIM_LOCK_SQL);
-      await q.query(DEAD_SWEEP_SQL, [MAX_ATTEMPTS]);
-      const { rows } = await q.query<ClaimedDelivery>(CLAIM_SQL, [
+      const sweep = await q.query(DEAD_SWEEP_SQL, [MAX_ATTEMPTS]);
+      const claimed = await q.query<ClaimedDelivery>(CLAIM_SQL, [
         limit,
         LEASE_SECONDS,
         MAX_ATTEMPTS,
         this.config.endpointConcurrency,
       ]);
-      return rows;
+      return { swept: sweep.rowCount ?? 0, rows: claimed.rows };
     });
+    // Counted once the transaction committed, so a claim that rolled back counts nothing.
+    if (swept > 0) this.metrics.deliveries.inc({ outcome: 'dead' }, swept);
+    return rows;
   }
 
   private async attempt(delivery: ClaimedDelivery): Promise<void> {
@@ -357,6 +362,9 @@ export class WebhookDispatcher implements OnModuleInit, OnModuleDestroy {
    */
   private async record(delivery: ClaimedDelivery, outcome: Outcome, durationMs: number): Promise<void> {
     const lastAttempt = delivery.attempts >= MAX_ATTEMPTS;
+    // The attempt was made whether or not its result can be recorded; the delivery's outcome counts only once it is.
+    this.metrics.attempts.inc({ result: outcome.ok ? 'ok' : outcome.code });
+    this.metrics.attemptDuration.observe(durationMs / 1000);
     const result = await this.workerDb.withTenant(delivery.tenant_id, async (q) => {
       await q.query(
         `INSERT INTO webhook_attempts (tenant_id, delivery_id, started_at, duration_ms, http_status, error)
@@ -400,6 +408,10 @@ export class WebhookDispatcher implements OnModuleInit, OnModuleDestroy {
         msg: `delivery ${delivery.id}: lease expired before the result was recorded; result dropped`,
         tenantId: delivery.tenant_id,
       });
+    } else if (outcome.ok) {
+      this.metrics.deliveries.inc({ outcome: 'succeeded' });
+    } else if (lastAttempt) {
+      this.metrics.deliveries.inc({ outcome: 'dead' });
     }
     if (!outcome.ok) {
       const status = outcome.httpStatus === null ? '' : ` (HTTP ${outcome.httpStatus})`;

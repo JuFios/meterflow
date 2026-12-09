@@ -44,6 +44,9 @@ services:
       WEBHOOK_ALLOW_PRIVATE_ADDRESSES: "false"
       DISPATCH_INTERVAL_MS: 2000
       WEBHOOK_ENDPOINT_CONCURRENCY: 5
+      # Each replica serves /metrics on this port. It is not published to the host (two replicas would collide on
+      # it); a scraper on the compose network reaches every replica.
+      WORKER_METRICS_PORT: 9464
       BILLING_CLOSE_INTERVAL_MS: 300000
       BILLING_CLOSE_DELAY_MINUTES: 60
     depends_on: { postgres: { condition: service_healthy }, migrate: { condition: service_completed_successfully } }
