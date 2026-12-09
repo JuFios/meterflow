@@ -25,6 +25,68 @@ export const DEAD_SWEEP_SQL = `UPDATE webhook_deliveries
     SET status = 'dead', lease_token = NULL, lease_expires_at = NULL
   WHERE status = 'pending' AND lease_token IS NOT NULL AND attempts >= $1 AND lease_expires_at <= now()`;
 
+/**
+ * Claims of all dispatchers take this transaction-scoped advisory lock first, as a statement of its own, so they run
+ * one at a time and each one's snapshot already holds the leases the previous claim committed. Overlapping claims
+ * mostly keep the cap without it – each takes a prefix of the same per-endpoint order, and rows another claim locked
+ * or just leased drop out – but a lease that expires between two snapshots, or claims whose `now()` differ, could let
+ * them pass it together. A claim is one short statement, so waiting for the lock is brief.
+ */
+const CLAIM_LOCK_SQL = `SELECT pg_advisory_xact_lock(hashtextextended('webhook-claim', 0))`;
+
+/**
+ * Leases up to $1 due deliveries for $2 seconds, counting the attempt. $3 is MAX_ATTEMPTS, $4 the per-endpoint cap.
+ *
+ * `endpoints` walks the distinct endpoints that have pending deliveries with one index probe each (a loose index scan
+ * on `webhook_deliveries_endpoint_queue_idx`). `busy` counts each endpoint's deliveries under a valid lease, the ones
+ * in flight now. From every endpoint `candidates` takes its earliest due deliveries that no valid lease holds, at most
+ * the cap less what is in flight, and of all candidates the earliest $1 are locked and leased. A delivery that is due
+ * cannot be passed over by deliveries of another endpoint that are due later, except while its own endpoint is full.
+ */
+const CLAIM_SQL = `WITH RECURSIVE endpoints AS (
+    (SELECT endpoint_id FROM webhook_deliveries WHERE status = 'pending' ORDER BY endpoint_id LIMIT 1)
+    UNION ALL
+    SELECT (SELECT d.endpoint_id FROM webhook_deliveries d
+             WHERE d.status = 'pending' AND d.endpoint_id > e.endpoint_id
+             ORDER BY d.endpoint_id LIMIT 1)
+      FROM endpoints e
+     WHERE e.endpoint_id IS NOT NULL
+  ), busy AS (
+    SELECT endpoint_id, count(*)::int AS n FROM webhook_deliveries
+     WHERE status = 'pending' AND lease_token IS NOT NULL AND lease_expires_at > now()
+     GROUP BY endpoint_id
+  ), candidates AS (
+    SELECT c.id, c.next_attempt_at
+      FROM endpoints e
+      LEFT JOIN busy b ON b.endpoint_id = e.endpoint_id
+      CROSS JOIN LATERAL (
+        SELECT d.id, d.next_attempt_at FROM webhook_deliveries d
+         WHERE d.endpoint_id = e.endpoint_id AND d.status = 'pending' AND d.next_attempt_at <= now()
+           AND d.attempts < $3 AND (d.lease_expires_at IS NULL OR d.lease_expires_at <= now())
+         ORDER BY d.next_attempt_at, d.id
+         LIMIT greatest($4 - coalesce(b.n, 0), 0)
+      ) c
+     WHERE e.endpoint_id IS NOT NULL
+  ), due AS (
+    SELECT d.id FROM webhook_deliveries d
+      JOIN (SELECT id FROM candidates ORDER BY next_attempt_at, id LIMIT $1) pick ON pick.id = d.id
+     WHERE d.status = 'pending' AND d.next_attempt_at <= now() AND d.attempts < $3
+       AND (d.lease_expires_at IS NULL OR d.lease_expires_at <= now())
+     FOR UPDATE OF d SKIP LOCKED
+  ), leased AS (
+    UPDATE webhook_deliveries d
+       SET lease_token = gen_random_uuid(),
+           lease_expires_at = now() + make_interval(secs => $2),
+           attempts = d.attempts + 1
+      FROM due
+     WHERE d.id = due.id
+    RETURNING d.id, d.tenant_id, d.endpoint_id, d.attempts, d.lease_token, d.outbox_id
+  )
+  SELECT l.id, l.tenant_id, l.endpoint_id, l.attempts, l.lease_token, l.outbox_id, o.webhook_id, o.type,
+         o.payload, o.created_at AS message_created_at, floor(extract(epoch FROM now()))::bigint AS now_seconds
+    FROM leased l
+    JOIN outbox o ON o.tenant_id = l.tenant_id AND o.id = l.outbox_id`;
+
 interface ClaimedDelivery {
   id: string;
   tenant_id: string;
@@ -74,16 +136,24 @@ type Outcome = { ok: true; httpStatus: number } | { ok: false; code: FailureCode
  * outcome is recorded and the delivery is retried later with backoff. Each endpoint has its own delivery of a
  * message, so one failing receiver never makes another receive the message again.
  *
- * Any number of dispatchers may run, in one process or in several. Each pass claims a batch of due deliveries with a
- * lease (`claim`), sends them outside any transaction, each within a deadline, and records each result only if it
- * still holds the lease (`record`). A delivery is therefore sent by one dispatcher at a time; it is sent again only
- * after its lease expired, when the dispatcher holding it stalled or died before recording a result.
+ * Any number of dispatchers may run, in one process or in several. A dispatcher keeps up to `batchSize` attempts in
+ * flight: it claims due deliveries with a lease (`claim`) for its free slots, sends each outside any transaction
+ * within a deadline, records each result only if it still holds the lease (`record`), and claims again for a slot as
+ * soon as its attempt finished, so a slow receiver holds only its own slots. A delivery is therefore sent by one
+ * dispatcher at a time; it is sent again only after its lease expired, when the dispatcher holding it stalled or died
+ * before recording a result. No endpoint has more than `endpointConcurrency` deliveries in flight across all
+ * dispatchers, so a tenant's dead receivers cannot take every slot.
  */
 @Injectable()
 export class WebhookDispatcher implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(WebhookDispatcher.name);
+  /** The next look for due deliveries when no attempt finishes first. */
   private timer?: NodeJS.Timeout;
-  private running?: Promise<unknown>;
+  /** The claim running now, including starting its attempts; at most one at a time. */
+  private claiming?: Promise<void>;
+  /** A slot freed while a claim was running: claim again once it is done. */
+  private refill = false;
+  private readonly inFlight = new Set<Promise<void>>();
   private stopped = false;
 
   constructor(
@@ -93,38 +163,80 @@ export class WebhookDispatcher implements OnModuleInit, OnModuleDestroy {
     @Inject(WEBHOOK_DESTINATION_POLICY) private readonly policy: DestinationPolicy,
   ) {}
 
-  /**
-   * Runs a pass, then the next one once it finished: passes never overlap. After a full batch more deliveries are
-   * probably due, so the next pass starts at once; otherwise it waits `pollIntervalMs`.
-   */
+  /** Starts sending: the first claim comes after `pollIntervalMs`, then `fill` keeps the slots busy. */
   onModuleInit(): void {
     this.logger.log('webhook dispatcher started');
-    const tick = (): void => {
-      let claimed = 0;
-      this.running = this.dispatchOnce()
-        .then((n) => {
-          claimed = n;
-        })
-        .catch((e: Error) => this.logger.error(`dispatch failed: ${e.message}`))
-        .finally(() => {
-          this.running = undefined;
-          const wait = claimed >= this.config.batchSize ? 0 : this.config.pollIntervalMs;
-          if (!this.stopped) this.timer = setTimeout(tick, wait);
-        });
-    };
-    this.timer = setTimeout(tick, this.config.pollIntervalMs);
+    this.wait();
   }
 
-  /** Stops scheduling passes and waits for the running one, so its results are recorded before the pool closes. */
+  /**
+   * Stops claiming and waits for the claim running now and every attempt in flight, deliveries that claim leased
+   * included, so their results are recorded before the pool closes.
+   */
   async onModuleDestroy(): Promise<void> {
     this.stopped = true;
-    if (this.timer) clearTimeout(this.timer);
-    await this.running;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    await this.claiming;
+    await Promise.allSettled([...this.inFlight]);
   }
 
-  /** Claims the deliveries that are due, sends them at once and records each result; returns how many it claimed. */
+  private wait(): void {
+    clearTimeout(this.timer);
+    if (this.stopped) return;
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      this.fill();
+    }, this.config.pollIntervalMs);
+  }
+
+  /**
+   * Claims deliveries for the free slots and starts their attempts. Every attempt that finishes claims again at once:
+   * its slot is free, and its endpoint may have more due deliveries that the cap held back. When a claim found fewer
+   * due deliveries than free slots and no attempt finishes, the dispatcher looks again after `pollIntervalMs`, which
+   * is how deliveries that became due meanwhile are found. At most one claim runs at a time.
+   */
+  private fill(): void {
+    if (this.stopped) return;
+    if (this.claiming) {
+      this.refill = true;
+      return;
+    }
+    const free = this.config.batchSize - this.inFlight.size;
+    if (free <= 0) return;
+    this.refill = false;
+    this.claiming = this.claim(free)
+      .then((claimed) => {
+        for (const delivery of claimed) this.start(delivery);
+        return claimed.length;
+      })
+      .catch((e: Error) => {
+        this.logger.error(`claiming deliveries failed: ${e.message}`);
+        return 0;
+      })
+      .then((claimed) => {
+        this.claiming = undefined;
+        if (this.refill) this.fill();
+        else if (claimed < free) this.wait();
+      });
+  }
+
+  private start(delivery: ClaimedDelivery): void {
+    const attempt: Promise<void> = this.attempt(delivery)
+      .catch((e: Error) => this.logger.error(`delivery ${delivery.id}: ${e.message}`))
+      .finally(() => {
+        this.inFlight.delete(attempt);
+        this.fill();
+      });
+    this.inFlight.add(attempt);
+  }
+
+  /**
+   * One pass for tests and tools: claims up to `batchSize` due deliveries, sends them at once and records each result;
+   * returns how many it claimed. Not used together with the running loop.
+   */
   async dispatchOnce(): Promise<number> {
-    const claimed = await this.claim();
+    const claimed = await this.claim(this.config.batchSize);
     const results = await Promise.allSettled(claimed.map((d) => this.attempt(d)));
     for (const [i, result] of results.entries()) {
       if (result.status === 'rejected') {
@@ -135,37 +247,23 @@ export class WebhookDispatcher implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Outside any tenant scope. First, a delivery whose dispatcher died during its last allowed attempt (no valid lease,
-   * no attempts left) becomes dead. Then one statement locks up to `batchSize` due deliveries that no valid lease
-   * holds and that have attempts left, skipping rows another dispatcher is locking at this moment, and gives each a
-   * new lease. The attempt is counted here, so an attempt whose dispatcher died still counts.
+   * Outside any tenant scope, in one transaction behind the claim lock. First, a delivery whose dispatcher died during
+   * its last allowed attempt (no valid lease, no attempts left) becomes dead. Then `CLAIM_SQL` leases up to `limit` due
+   * deliveries within each endpoint's cap, skipping rows a recording transaction is locking at this moment. The
+   * attempt is counted here, so an attempt whose dispatcher died still counts.
    */
-  private async claim(): Promise<ClaimedDelivery[]> {
-    await this.workerDb.queue(DEAD_SWEEP_SQL, [MAX_ATTEMPTS]);
-    const { rows } = await this.workerDb.queue<ClaimedDelivery>(
-      `WITH due AS (
-         SELECT id FROM webhook_deliveries
-          WHERE status = 'pending' AND next_attempt_at <= now() AND attempts < $3
-            AND (lease_expires_at IS NULL OR lease_expires_at <= now())
-          ORDER BY next_attempt_at, id
-          LIMIT $1
-          FOR UPDATE SKIP LOCKED
-       ), leased AS (
-         UPDATE webhook_deliveries d
-            SET lease_token = gen_random_uuid(),
-                lease_expires_at = now() + make_interval(secs => $2),
-                attempts = d.attempts + 1
-           FROM due
-          WHERE d.id = due.id
-         RETURNING d.id, d.tenant_id, d.endpoint_id, d.attempts, d.lease_token, d.outbox_id
-       )
-       SELECT l.id, l.tenant_id, l.endpoint_id, l.attempts, l.lease_token, l.outbox_id, o.webhook_id, o.type,
-              o.payload, o.created_at AS message_created_at, floor(extract(epoch FROM now()))::bigint AS now_seconds
-         FROM leased l
-         JOIN outbox o ON o.tenant_id = l.tenant_id AND o.id = l.outbox_id`,
-      [this.config.batchSize, LEASE_SECONDS, MAX_ATTEMPTS],
-    );
-    return rows;
+  private async claim(limit: number): Promise<ClaimedDelivery[]> {
+    return this.workerDb.transaction(async (q) => {
+      await q.query(CLAIM_LOCK_SQL);
+      await q.query(DEAD_SWEEP_SQL, [MAX_ATTEMPTS]);
+      const { rows } = await q.query<ClaimedDelivery>(CLAIM_SQL, [
+        limit,
+        LEASE_SECONDS,
+        MAX_ATTEMPTS,
+        this.config.endpointConcurrency,
+      ]);
+      return rows;
+    });
   }
 
   private async attempt(delivery: ClaimedDelivery): Promise<void> {

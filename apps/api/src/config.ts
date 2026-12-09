@@ -58,12 +58,14 @@ export function loadTenantLimits(env: NodeJS.ProcessEnv = process.env): RateLimi
 }
 
 export interface WebhookDeliveryConfig {
-  /** Pause between two passes of the dispatcher. */
+  /** Pause before the dispatcher looks again when its last claim found fewer due deliveries than free slots. */
   pollIntervalMs: number;
   /** Deadline of one attempt, from connecting until the receiver's status line and headers arrive. */
   timeoutMs: number;
-  /** Deliveries one pass claims and sends at once. */
+  /** Deliveries one worker has in flight at most; a slot is refilled as soon as its attempt finishes. */
   batchSize: number;
+  /** Deliveries of one endpoint in flight at most, across all workers. */
+  endpointConcurrency: number;
 }
 
 /** Injection token of the webhook dispatcher's settings. */
@@ -102,15 +104,17 @@ export function loadMonthCloseConfig(env: NodeJS.ProcessEnv = process.env): Mont
 }
 
 /**
- * The webhook dispatcher's settings: `DISPATCH_INTERVAL_MS` (pause between passes), `WEBHOOK_TIMEOUT_MS` (deadline
- * of one attempt) and `WEBHOOK_BATCH_SIZE` (deliveries sent at once). A delivery's lease lasts 60 seconds, so the
- * deadline is capped well below it.
+ * The webhook dispatcher's settings: `DISPATCH_INTERVAL_MS` (pause before looking again when nothing more was due),
+ * `WEBHOOK_TIMEOUT_MS` (deadline of one attempt), `WEBHOOK_BATCH_SIZE` (deliveries one worker sends at once) and
+ * `WEBHOOK_ENDPOINT_CONCURRENCY` (deliveries of one endpoint in flight across all workers). A delivery's lease lasts
+ * 60 seconds, so the deadline is capped well below it.
  */
 export function loadWebhookDeliveryConfig(env: NodeJS.ProcessEnv = process.env): WebhookDeliveryConfig {
   return {
     pollIntervalMs: intInRange(env, 'DISPATCH_INTERVAL_MS', 2000, 100, 3_600_000),
     timeoutMs: intInRange(env, 'WEBHOOK_TIMEOUT_MS', 10_000, 1000, 30_000),
     batchSize: intInRange(env, 'WEBHOOK_BATCH_SIZE', 20, 1, 100),
+    endpointConcurrency: intInRange(env, 'WEBHOOK_ENDPOINT_CONCURRENCY', 5, 1, 100),
   };
 }
 

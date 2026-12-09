@@ -101,7 +101,7 @@ describe('webhook worker', () => {
       .overrideProvider(WEBHOOK_SECRET_KEY)
       .useValue(TEST_WEBHOOK_KEY)
       .overrideProvider(WEBHOOK_DELIVERY_CONFIG)
-      .useValue({ pollIntervalMs: 100, timeoutMs: 5000, batchSize: 20 })
+      .useValue({ pollIntervalMs: 100, timeoutMs: 5000, batchSize: 20, endpointConcurrency: 5 })
       .overrideProvider(WEBHOOK_DESTINATION_POLICY)
       .useValue({ allowHttp: true, allowPrivateAddresses: true })
       .compile();

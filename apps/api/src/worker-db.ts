@@ -13,7 +13,7 @@ export class WorkerDb implements OnApplicationShutdown {
 
   constructor(private readonly pool: Pool) {}
 
-  /** `poolSize`: one connection per delivery sent at once, plus the claim. */
+  /** `poolSize`: attempts hold a connection only while they read the endpoint or record a result, never while sending. */
   static async connect(poolSize = 5): Promise<WorkerDb> {
     return new WorkerDb(await connectFromEnv('WORKER_DATABASE_URL', poolSize));
   }
@@ -24,6 +24,25 @@ export class WorkerDb implements OnApplicationShutdown {
 
   withTenant<T>(tenantId: string, fn: (q: Queryable) => Promise<T>): Promise<T> {
     return inTenantTransaction(this.pool, tenantId, fn);
+  }
+
+  /** Runs `fn` in one READ COMMITTED transaction without a tenant scope, for the cross-tenant queue only. */
+  async transaction<T>(fn: (q: Queryable) => Promise<T>): Promise<T> {
+    const client = await this.pool.connect();
+    let broken: Error | undefined;
+    try {
+      await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+      const result = await fn(client);
+      await client.query('COMMIT');
+      return result;
+    } catch (err) {
+      await client.query('ROLLBACK').catch((rollbackErr: Error) => {
+        broken = rollbackErr;
+      });
+      throw err;
+    } finally {
+      client.release(broken);
+    }
   }
 
   async close(): Promise<void> {

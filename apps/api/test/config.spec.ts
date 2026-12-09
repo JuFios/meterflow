@@ -68,7 +68,12 @@ describe('rate limit settings', () => {
 
 describe('loadWebhookDeliveryConfig', () => {
   it('uses the defaults', () => {
-    expect(loadWebhookDeliveryConfig({})).toEqual({ pollIntervalMs: 2000, timeoutMs: 10000, batchSize: 20 });
+    expect(loadWebhookDeliveryConfig({})).toEqual({
+      pollIntervalMs: 2000,
+      timeoutMs: 10000,
+      batchSize: 20,
+      endpointConcurrency: 5,
+    });
   });
 
   it('reads DISPATCH_INTERVAL_MS', () => {
@@ -76,6 +81,7 @@ describe('loadWebhookDeliveryConfig', () => {
       pollIntervalMs: 500,
       timeoutMs: 10000,
       batchSize: 20,
+      endpointConcurrency: 5,
     });
   });
 
@@ -84,7 +90,19 @@ describe('loadWebhookDeliveryConfig', () => {
       pollIntervalMs: 2000,
       timeoutMs: 1000,
       batchSize: 100,
+      endpointConcurrency: 5,
     });
+  });
+
+  it('reads WEBHOOK_ENDPOINT_CONCURRENCY', () => {
+    expect(loadWebhookDeliveryConfig({ WEBHOOK_ENDPOINT_CONCURRENCY: '1' }).endpointConcurrency).toBe(1);
+    expect(loadWebhookDeliveryConfig({ WEBHOOK_ENDPOINT_CONCURRENCY: '100' }).endpointConcurrency).toBe(100);
+  });
+
+  it.each(['0', '101', '2.5'])('rejects WEBHOOK_ENDPOINT_CONCURRENCY %s', (value) => {
+    expect(() => loadWebhookDeliveryConfig({ WEBHOOK_ENDPOINT_CONCURRENCY: value })).toThrow(
+      'WEBHOOK_ENDPOINT_CONCURRENCY',
+    );
   });
 
   it.each(['0', '99', 'abc', '3600001'])('rejects DISPATCH_INTERVAL_MS %s', (value) => {

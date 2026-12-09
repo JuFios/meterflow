@@ -15,6 +15,10 @@ export interface TestDispatcher {
   runOnce(): Promise<void>;
   /** Makes every scheduled retry due now, as if its backoff had passed. */
   makeRetriesDue(): Promise<void>;
+  /** Starts the dispatcher's own loop, as the worker runs it; `pollIntervalMs` is then the pause between looks. */
+  startLoop(): void;
+  /** Stops the loop the way the worker shuts down: waits for the claim and the attempts in flight. */
+  stopLoop(): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -23,7 +27,8 @@ export interface TestDispatcher {
  * helper. The dispatcher does not poll: each `runOnce` is one pass, so a test controls when deliveries are
  * attempted. It connects as the worker role; `connectAs: 'owner'` connects as the database owner instead, which
  * lets a test prove the code's own tenant checks without row-level security. `timeoutMs` and `batchSize` default to
- * the production defaults. `destinations` is the destination policy.
+ * the production defaults; `endpointConcurrency` defaults to `batchSize`, so a pass still claims a whole batch for
+ * one receiver unless a test sets a cap. `destinations` is the destination policy.
  */
 export async function startDispatcher(
   db: TestDatabase,
@@ -31,10 +36,18 @@ export async function startDispatcher(
     connectAs?: 'roles' | 'owner';
     timeoutMs?: number;
     batchSize?: number;
+    endpointConcurrency?: number;
+    pollIntervalMs?: number;
     destinations?: DestinationOptions;
   } = {},
 ): Promise<TestDispatcher> {
-  const config = { pollIntervalMs: 3_600_000, timeoutMs: opts.timeoutMs ?? 10_000, batchSize: opts.batchSize ?? 20 };
+  const batchSize = opts.batchSize ?? 20;
+  const config = {
+    pollIntervalMs: opts.pollIntervalMs ?? 3_600_000,
+    timeoutMs: opts.timeoutMs ?? 10_000,
+    batchSize,
+    endpointConcurrency: opts.endpointConcurrency ?? batchSize,
+  };
   const pool = new Pool({
     connectionString: opts.connectAs === 'owner' ? db.url : roleUrl(db.name, 'worker'),
     options: `-c TimeZone=${processTimeZone()}`,
@@ -52,6 +65,11 @@ export async function startDispatcher(
     async makeRetriesDue() {
       await db.pool.query("UPDATE webhook_deliveries SET next_attempt_at = now() WHERE status = 'pending'");
     },
-    close: () => workerDb.close(),
+    startLoop: () => dispatcher.onModuleInit(),
+    stopLoop: () => dispatcher.onModuleDestroy(),
+    async close() {
+      await dispatcher.onModuleDestroy();
+      await workerDb.close();
+    },
   };
 }
