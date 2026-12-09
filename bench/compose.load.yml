@@ -1,0 +1,24 @@
+# Load test overlay: docker compose -f docker-compose.yml -f bench/compose.load.yml --profile load ...
+# Raises the API's per-tenant limits so the test measures ingestion, not the rate limiter, and adds a k6 runner.
+services:
+  api:
+    environment:
+      INGEST_RATE_PER_SECOND: 1000000
+      INGEST_BURST: 1000000
+      TENANT_RATE_PER_SECOND: 100000
+      TENANT_BURST: 100000
+  k6:
+    image: grafana/k6:2.4.0
+    profiles: [load]
+    depends_on: [api]
+    volumes:
+      - ./bench/load:/scripts:ro
+      - ./bench/results:/results
+    environment:
+      BASE_URL: http://api:3001
+      RATE: ${RATE:-50}
+      BATCH: ${BATCH:-100}
+      DURATION: ${DURATION:-60s}
+      RETRY_SHARE: ${RETRY_SHARE:-0.05}
+      HOT: ${HOT:-0}
+    command: ["run", "--quiet", "/scripts/ingest.js"]
