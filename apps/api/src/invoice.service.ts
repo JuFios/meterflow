@@ -3,6 +3,7 @@ import { adjustmentLines, monthPeriod, parsePlan, ratePeriod } from '@meterflow/
 import type { BilledLine, Period, RatedDocument, Segment } from '@meterflow/billing-core';
 import { Db, Queryable } from './db';
 import { EventsService } from './events.service';
+import { Metrics } from './metrics';
 import { lockPeriodExclusive } from './period-lock';
 
 export type DocumentStatus = 'draft' | 'issued' | 'void';
@@ -13,6 +14,8 @@ export interface RunOptions {
    * again is the tenant's decision, so the automatic month close sets this; a run requested through the API does not.
    */
   leaveVoided?: boolean;
+  /** What started the run, for its metrics: a request to the API (the default) or the month close. */
+  trigger?: 'api' | 'month_close';
 }
 
 export interface RunResult {
@@ -27,6 +30,7 @@ export class InvoiceService {
   constructor(
     private readonly db: Db,
     private readonly events: EventsService,
+    private readonly metrics: Metrics,
   ) {}
 
   /**
@@ -43,6 +47,23 @@ export class InvoiceService {
    * by the transaction that handles it, so parallel runs create one adjustment per mark.
    */
   async run(tenantId: string, month: string, options: RunOptions = {}): Promise<RunResult> {
+    const stop = this.metrics.billingRunDuration.startTimer({ trigger: options.trigger ?? 'api' });
+    try {
+      const result = await this.runMonth(tenantId, month, options);
+      this.metrics.billingDocuments.inc(
+        { kind: 'invoice' },
+        result.results.filter((r) => r.status === 'issued').length,
+      );
+      this.metrics.billingDocuments.inc({ kind: 'adjustment' }, result.adjustmentIds.length);
+      stop({ outcome: 'ok' });
+      return result;
+    } catch (err) {
+      stop({ outcome: 'error' });
+      throw err;
+    }
+  }
+
+  private async runMonth(tenantId: string, month: string, options: RunOptions): Promise<RunResult> {
     const period = monthPeriod(month);
     const start = period.start.toISOString();
     const end = period.end.toISOString();

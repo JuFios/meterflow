@@ -1,5 +1,7 @@
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { json, type NextFunction, type Request, type Response } from 'express';
+import { httpMetrics } from './http-metrics';
+import { ApiMetrics } from './metrics';
 import { requestLog } from './request-log.middleware';
 
 /** Largest event batch the API reads; bigger bodies get 413. Other routes keep Express's default of 100 kB. */
@@ -9,6 +11,8 @@ export const MAX_EVENTS_BODY = '1mb';
 export function configureHttp(app: NestExpressApplication): void {
   // The request log goes first, so that it also sees what the body parser below refuses.
   app.use(requestLog());
+  // Right after it, so the duration covers the same requests, including the ones the body parser refuses.
+  app.use(httpMetrics(app.get(ApiMetrics)));
   // CORS next, so that every response carries its headers, including a refusal of the events body.
   app.enableCors();
   // Registered before Nest's own JSON parser, which then sees the body already read and leaves it alone.

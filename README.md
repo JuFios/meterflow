@@ -142,6 +142,25 @@ is already an index-only scan; its problem is correctness (the index is not uniq
 
 The API and the worker write one JSON object per line: `time`, `level`, `context` (the component), `msg`, then fields of the line. Errors and fatal lines go to stderr, the rest to stdout. Every line written while the API handles a request carries its `requestId`, and its `tenantId` once the API key is accepted, also lines written by Nest itself, such as an unhandled error; worker lines about a delivery or a month close carry the tenant. The request log is the first middleware, so it also writes a line for requests refused before the API reads them (a body over 1 MB on `POST /v1/events`), and a client that disconnects first is logged with `aborted: true` and `status: null`. A request line holds `method`, `path` (no query string), `route` (the matched pattern, `/v1/invoices/:id`, so lines group by endpoint; `null` when no route matched), `status`, `durationMs`, `aborted`, `requestId` and `tenantId`. As a second line of defence, the logger replaces anything shaped like an API key or a webhook secret with `[redacted]` wherever it appears in a line.
 
+### Health, readiness and metrics
+
+- `GET /health` says the process is up; it does not touch the database.
+- `GET /ready` answers `{"status":"ready"}` when the database answers a `SELECT 1` within 1 s and the API is not shutting down, and 503 `{"status":"not_ready"}` otherwise. The 1 s includes waiting for a free connection of the API's pool, so an instance whose 20 connections stay busy for longer also reports not ready. Shutdown sets the flag first, but the HTTP server closes right after it, without a drain period: a load balancer learns of the shutdown from refused connections, not from this endpoint (a drain delay is not built).
+- `GET /metrics` returns the Prometheus text format. It needs no API key and is meant to be scraped from the internal network only; do not expose it to the internet. It carries no tenant ids, customer ids, paths with ids or keys: every label has a small fixed set of values, and requests are grouped by the matched route pattern.
+
+None of the three routes is behind the API key guard or the tenant rate limit.
+
+| Metric | Labels | Meaning |
+| --- | --- | --- |
+| `meterflow_events_total` | `result` (`accepted`, `duplicate`, `conflict`, `rejected`) | Events of ingested batches, by result. |
+| `meterflow_events_rejected_total` | `reason` (the reason codes of a rejected event) | Rejected events by reason. |
+| `meterflow_event_batches_refused_total` | `reason` (`invalid_request`, `body_too_large`, `rate_limited`) | Whole `POST /v1/events` requests refused with 400, 413 or 429. |
+| `meterflow_ingest_duration_seconds` | none | Histogram of the time to ingest a batch that reached the ingestion code. |
+| `meterflow_http_request_duration_seconds` | `method`, `route`, `status_class` | Histogram of finished requests; `route` is `unmatched` when no route matched. |
+| `meterflow_billing_run_duration_seconds` | `trigger` (`api`, `month_close`), `outcome` (`ok`, `error`) | Histogram of the time of a billing run for one tenant and month. |
+| `meterflow_billing_documents_total` | `kind` (`invoice`, `adjustment`) | Documents a run issued; a draft of a month not yet ended, recomputed by every run, and an invoice found already issued are not counted. |
+| `meterflow_api_*` | | The default process metrics (CPU, memory, event loop lag, garbage collection). |
+
 ## Decisions
 
 ### Event ingestion (task 3.3.1)

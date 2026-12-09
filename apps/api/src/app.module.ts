@@ -1,4 +1,4 @@
-import { Controller, Get, Module } from '@nestjs/common';
+import { Module } from '@nestjs/common';
 import { ApiController } from './api.controller';
 import { ApiKeysService } from './api-keys.service';
 import { ApiKeyGuard } from './auth';
@@ -15,6 +15,8 @@ import {
 import { Db } from './db';
 import { EventsService } from './events.service';
 import { InvoiceService } from './invoice.service';
+import { ApiMetrics, Metrics } from './metrics';
+import { OpsController } from './ops.controller';
 import { TokenBucketLimiter } from './rate-limit';
 import { ReconciliationService } from './reconciliation.service';
 import { SubscriptionsService } from './subscriptions.service';
@@ -23,22 +25,16 @@ import { WEBHOOK_DESTINATION_POLICY } from './webhook-destination';
 import { WebhookDeliveriesService } from './webhook-deliveries.service';
 import { WebhooksService } from './webhooks.service';
 
-@Controller('health')
-class HealthController {
-  @Get()
-  check() {
-    return { status: 'ok' };
-  }
-}
-
 @Module({
-  controllers: [ApiController, HealthController],
+  controllers: [ApiController, OpsController],
   providers: [
     { provide: Db, useFactory: () => Db.connect() },
     { provide: WEBHOOK_SECRET_KEY, useFactory: () => loadWebhookSecretKey() },
     { provide: WEBHOOK_DESTINATION_POLICY, useFactory: () => loadDestinationPolicy() },
     { provide: INGEST_LIMITER, useFactory: () => new TokenBucketLimiter(loadIngestLimits()) },
     { provide: TENANT_LIMITER, useFactory: () => new TokenBucketLimiter(loadTenantLimits()) },
+    ApiMetrics,
+    { provide: Metrics, useExisting: ApiMetrics },
     ApiKeysService,
     ApiKeyGuard,
     TenantRateLimitGuard,

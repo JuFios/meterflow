@@ -131,6 +131,22 @@ export class Db implements OnApplicationShutdown {
     return rows.length === 0 ? null : { tenantId: rows[0].tenant_id, secretHash: rows[0].secret_hash };
   }
 
+  /** Resolves if the database answers a trivial query within `timeoutMs`; rejects if it fails or is slower. */
+  async ping(timeoutMs: number): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    const query = this.pool.query('SELECT 1');
+    // A query that fails after the timeout has already been answered; keep that from being unhandled.
+    query.catch(() => undefined);
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`database ping timed out after ${timeoutMs} ms`)), timeoutMs);
+    });
+    try {
+      await Promise.race([query, timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;

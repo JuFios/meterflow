@@ -50,6 +50,8 @@ jobs:
           docker compose run --rm migrate | grep 'migrations up to date'
           docker compose up -d api
           curl -fsS --retry 20 --retry-all-errors --retry-delay 1 localhost:3001/health
+          curl -fsS localhost:3001/ready
+          curl -fsS localhost:3001/metrics | grep -q '^# TYPE meterflow_events_total counter'
           curl -fsS -H "x-api-key: mf_acacacacacac0001_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" localhost:3001/v1/customers | grep -q 'Acme Rockets'
       - name: both webhook workers start
         run: |

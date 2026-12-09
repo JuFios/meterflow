@@ -2,6 +2,7 @@ import { Pool } from 'pg';
 import { Db } from '../../src/db';
 import { EventsService } from '../../src/events.service';
 import { InvoiceService } from '../../src/invoice.service';
+import { Metrics } from '../../src/metrics';
 import { MonthCloser } from '../../src/month-close';
 import { DEMO, seedDemo } from '../../src/seed';
 import { WorkerDb } from '../../src/worker-db';
@@ -38,11 +39,11 @@ describe('month close', () => {
     await db?.drop();
   });
 
-  function stack(delayMinutes = 0): Stack {
+  function stack(delayMinutes = 0, metrics?: Metrics): Stack {
     const options = `-c TimeZone=${processTimeZone()}`;
     const workerDb = new WorkerDb(new Pool({ connectionString: roleUrl(db.name, 'worker'), options, max: 3 }));
     const appDb = new Db(new Pool({ connectionString: roleUrl(db.name, 'app'), options, max: 5 }));
-    const invoices = new InvoiceService(appDb, new EventsService(appDb));
+    const invoices = new InvoiceService(appDb, new EventsService(appDb), metrics ?? new Metrics());
     const closer = new MonthCloser(workerDb, appDb, invoices, {
       startDelayMs: 3_600_000,
       intervalMs: 3_600_000,
@@ -94,6 +95,18 @@ describe('month close', () => {
     const outbox = await db.pool.query<{ tenant_id: string }>(`SELECT tenant_id FROM outbox WHERE type = 'invoice.issued'`);
     expect(outbox.rows.map((r) => r.tenant_id).sort()).toEqual([DEMO.acme, DEMO.globex]);
     expect(await closeRows(month)).toEqual([DEMO.acme, DEMO.globex]);
+  });
+
+  it('records the close as a month_close billing run', async () => {
+    const metrics = new Metrics();
+    const { closer } = stack(0, metrics);
+
+    await closer.tick();
+
+    const duration = await metrics.registry.getSingleMetricAsString('meterflow_billing_run_duration_seconds');
+    expect(duration).toContain('trigger="month_close",outcome="ok"');
+    const documents = await metrics.registry.getSingleMetricAsString('meterflow_billing_documents_total');
+    expect(documents).toContain('kind="invoice"} 2');
   });
 
   it('does not run a closed month again', async () => {

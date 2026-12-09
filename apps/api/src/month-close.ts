@@ -87,7 +87,7 @@ export class MonthCloser implements OnModuleInit, OnModuleDestroy {
             [id, periodStart],
           );
           if (done.rowCount !== 0) return false;
-          await this.invoices.run(id, month, { leaveVoided: true });
+          await this.invoices.run(id, month, { leaveVoided: true, trigger: 'month_close' });
           await this.db.withTenant(id, (q) =>
             q.query('INSERT INTO billing_closes (tenant_id, period_start) VALUES ($1, $2) ON CONFLICT DO NOTHING', [
               id,

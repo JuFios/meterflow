@@ -20,9 +20,11 @@ import { ApiKeysService } from './api-keys.service';
 import { ApiKeyGuard, type TenantRequest } from './auth';
 import { INGEST_LIMITER } from './config';
 import { CustomersService } from './customers.service';
+import { IngestResult } from './event-validation';
 import { EventsService } from './events.service';
 import { instantMicros, isInstant } from './instant';
 import { InvoiceService } from './invoice.service';
+import { ApiMetrics } from './metrics';
 import type { TokenBucketLimiter } from './rate-limit';
 import { ReconciliationService } from './reconciliation.service';
 import { SubscriptionsService } from './subscriptions.service';
@@ -62,11 +64,16 @@ export class ApiController {
     private readonly deliveries: WebhookDeliveriesService,
     private readonly apiKeys: ApiKeysService,
     @Inject(INGEST_LIMITER) private readonly ingestLimiter: TokenBucketLimiter,
+    private readonly metrics: ApiMetrics,
   ) {}
 
   @Post('events')
   @HttpCode(200)
-  ingest(@Req() req: TenantRequest, @Res({ passthrough: true }) res: Response, @Body() body: { events?: unknown[] }) {
+  async ingest(
+    @Req() req: TenantRequest,
+    @Res({ passthrough: true }) res: Response,
+    @Body() body: { events?: unknown[] },
+  ) {
     if (!Array.isArray(body?.events)) throw new BadRequestException('events must be an array');
     if (body.events.length > MAX_BATCH_EVENTS) {
       throw new BadRequestException(`events must contain at most ${MAX_BATCH_EVENTS} items`);
@@ -76,7 +83,18 @@ export class ApiController {
       res.setHeader('Retry-After', String(allowed.retryAfterSeconds));
       throw new HttpException({ statusCode: 429, message: 'too many events' }, 429);
     }
-    return this.events.ingest(req.tenantId, body.events);
+    const stop = this.metrics.ingestDuration.startTimer();
+    let result: IngestResult;
+    try {
+      result = await this.events.ingest(req.tenantId, body.events);
+    } finally {
+      stop();
+    }
+    for (const r of result.results) {
+      this.metrics.events.inc({ result: r.status });
+      if (r.status === 'rejected') this.metrics.eventsRejected.inc({ reason: r.reason ?? 'other' });
+    }
+    return result;
   }
 
   @Get('customers')

@@ -12,6 +12,7 @@ import {
 import { Db } from './db';
 import { EventsService } from './events.service';
 import { InvoiceService } from './invoice.service';
+import { Metrics } from './metrics';
 import { MonthCloser } from './month-close';
 import { WEBHOOK_DESTINATION_POLICY } from './webhook-destination';
 import { WebhookDispatcher } from './webhook-dispatcher';
@@ -36,6 +37,7 @@ import { WorkerDb } from './worker-db';
     { provide: WEBHOOK_SECRET_KEY, useFactory: () => loadWebhookSecretKey() },
     { provide: WEBHOOK_DELIVERY_CONFIG, useFactory: () => loadWebhookDeliveryConfig() },
     { provide: WEBHOOK_DESTINATION_POLICY, useFactory: () => loadDestinationPolicy() },
+    { provide: Metrics, useValue: new Metrics() },
     WebhookDispatcher,
     EventsService,
     InvoiceService,
