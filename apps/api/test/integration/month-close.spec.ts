@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { Pool } from 'pg';
 import { Db } from '../../src/db';
 import { EventsService } from '../../src/events.service';
@@ -252,6 +253,124 @@ describe('month close', () => {
     );
     expect(announced.rowCount).toBe(1);
     expect(await closeRows(month)).toEqual([DEMO.acme, DEMO.globex]);
+  });
+
+  describe('after the worker was down for months', () => {
+    // Subscriptions from three months back, and the month three back already closed for both tenants, so the two
+    // months after it were missed.
+    beforeEach(async () => {
+      await db.pool.query(
+        `UPDATE subscriptions
+            SET started_at = (date_trunc('month', now() AT TIME ZONE 'UTC') - interval '3 months') AT TIME ZONE 'UTC'`,
+      );
+    });
+
+    async function monthBack(n: number): Promise<string> {
+      const { rows } = await db.pool.query<{ month: string }>(
+        `SELECT to_char(date_trunc('month', now() AT TIME ZONE 'UTC') - make_interval(months => $1), 'YYYY-MM') AS month`,
+        [n],
+      );
+      return rows[0].month;
+    }
+
+    async function closedBefore(month: string): Promise<void> {
+      await db.pool.query(
+        `INSERT INTO billing_closes (tenant_id, period_start) VALUES ($1, $3), ($2, $3)`,
+        [DEMO.acme, DEMO.globex, `${month}-01T00:00:00Z`],
+      );
+    }
+
+    it('closes every month missed since the last close, oldest first', async () => {
+      const [three, two, one] = [await monthBack(3), await monthBack(2), await monthBack(1)];
+      await closedBefore(three);
+      const { closer, invoices } = stack();
+      const runs = jest.spyOn(invoices, 'run');
+
+      const result = await closer.tick();
+
+      expect(result.month).toBe(one);
+      expect(result.failed).toEqual([]);
+      expect([...result.closed].sort()).toEqual([DEMO.acme, DEMO.globex]);
+      expect(result.caughtUp).toEqual(
+        expect.arrayContaining([
+          { tenantId: DEMO.acme, month: two },
+          { tenantId: DEMO.globex, month: two },
+        ]),
+      );
+      expect(runs.mock.calls.filter(([t]) => t === DEMO.acme).map(([, m]) => m)).toEqual([two, one]);
+      for (const m of [two, one]) {
+        expect(await closeRows(m)).toEqual([DEMO.acme, DEMO.globex]);
+        expect((await invoicesOf(m)).every((i) => i.status === 'issued')).toBe(true);
+        expect(await invoicesOf(m)).toHaveLength(2);
+      }
+    });
+
+    it('closes only the last ended month of a tenant never closed before', async () => {
+      const [two, one] = [await monthBack(2), await monthBack(1)];
+      const { closer } = stack();
+
+      const result = await closer.tick();
+
+      expect(result.caughtUp).toEqual([]);
+      expect(await closeRows(one)).toEqual([DEMO.acme, DEMO.globex]);
+      expect(await closeRows(two)).toEqual([]);
+      expect(await invoicesOf(two)).toEqual([]);
+    });
+
+    it('a failed month does not hold back the later ones and is retried on the next tick', async () => {
+      const [three, two, one] = [await monthBack(3), await monthBack(2), await monthBack(1)];
+      await closedBefore(three);
+      const { closer, invoices } = stack();
+      const log = jest.spyOn((closer as unknown as { logger: Logger }).logger, 'log');
+      const original = invoices.run.bind(invoices);
+      let failedOnce = false;
+      jest.spyOn(invoices, 'run').mockImplementation(async (tenantId, m, options) => {
+        if (tenantId === DEMO.acme && m === two && !failedOnce) {
+          failedOnce = true;
+          throw new Error('simulated failure');
+        }
+        return original(tenantId, m, options);
+      });
+
+      const first = await closer.tick();
+
+      expect(first.failed).toEqual([DEMO.acme]);
+      expect(first.closed).toEqual([DEMO.globex]);
+      expect(await closeRows(two)).toEqual([DEMO.globex]);
+      expect(await closeRows(one)).toEqual([DEMO.acme, DEMO.globex]);
+      // The summary counts the tenants whose last ended month closed, whatever happened to their earlier months.
+      expect(log.mock.calls.map(([line]) => line)).toEqual([
+        `closed ${one} for 2 tenants`,
+        'closed 1 earlier missed months',
+      ]);
+      log.mockClear();
+
+      const second = await closer.tick();
+
+      expect(second.failed).toEqual([]);
+      expect(second.closed).toEqual([DEMO.acme]);
+      expect(second.caughtUp).toEqual([{ tenantId: DEMO.acme, month: two }]);
+      expect(log.mock.calls.map(([line]) => line)).toEqual(['closed 1 earlier missed months']);
+      expect(await closeRows(two)).toEqual([DEMO.acme, DEMO.globex]);
+      expect(await closeRows(one)).toEqual([DEMO.acme, DEMO.globex]);
+    });
+
+    it('closes a month left open between two closed ones', async () => {
+      const [three, two, one] = [await monthBack(3), await monthBack(2), await monthBack(1)];
+      await closedBefore(three);
+      await closedBefore(one);
+      const { closer, invoices } = stack();
+      const runs = jest.spyOn(invoices, 'run');
+
+      const result = await closer.tick();
+
+      expect(runs.mock.calls.map(([t, m]) => `${t}/${m}`).sort()).toEqual([
+        `${DEMO.acme}/${two}`,
+        `${DEMO.globex}/${two}`,
+      ]);
+      expect(result.caughtUp).toHaveLength(2);
+      expect(await closeRows(two)).toEqual([DEMO.acme, DEMO.globex]);
+    });
   });
 
   it('the first close runs soon after start, not a full interval later', async () => {
