@@ -153,14 +153,16 @@ export class Db implements OnApplicationShutdown {
 
   /**
    * Finds an active API key by id before the tenant is known. The application role cannot read key hashes;
-   * `api_key_lookup` is a SECURITY DEFINER function that returns only the tenant and hash of an active key.
+   * `api_key_lookup` is a SECURITY DEFINER function that returns only the tenant and hash of an active key, and
+   * `usedRecently`: whether its last use was recorded within the last minute.
    */
-  async lookupApiKey(id: string): Promise<{ tenantId: string; secretHash: Buffer } | null> {
-    const { rows } = await this.pool.query<{ tenant_id: string; secret_hash: Buffer }>(
-      `SELECT tenant_id, secret_hash FROM api_key_lookup($1)`,
+  async lookupApiKey(id: string): Promise<{ tenantId: string; secretHash: Buffer; usedRecently: boolean } | null> {
+    const { rows } = await this.pool.query<{ tenant_id: string; secret_hash: Buffer; used_recently: boolean }>(
+      `SELECT tenant_id, secret_hash, used_recently FROM api_key_lookup($1)`,
       [id],
     );
-    return rows.length === 0 ? null : { tenantId: rows[0].tenant_id, secretHash: rows[0].secret_hash };
+    if (rows.length === 0) return null;
+    return { tenantId: rows[0].tenant_id, secretHash: rows[0].secret_hash, usedRecently: rows[0].used_recently };
   }
 
   /** Resolves if the database answers a trivial query within `timeoutMs`; rejects if it fails or is slower. */
