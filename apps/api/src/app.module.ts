@@ -7,6 +7,7 @@ import {
   INGEST_LIMITER,
   TENANT_LIMITER,
   WEBHOOK_SECRET_KEY,
+  loadDestinationPolicy,
   loadIngestLimits,
   loadTenantLimits,
   loadWebhookSecretKey,
@@ -19,8 +20,9 @@ import { ReconciliationService } from './reconciliation.service';
 import { RequestLogMiddleware } from './request-log.middleware';
 import { SubscriptionsService } from './subscriptions.service';
 import { TenantRateLimitGuard } from './tenant-rate-limit.guard';
+import { WEBHOOK_DESTINATION_POLICY } from './webhook-destination';
+import { WebhookDeliveriesService } from './webhook-deliveries.service';
 import { WebhooksService } from './webhooks.service';
-import { WorkerDb } from './worker-db';
 
 @Controller('health')
 class HealthController {
@@ -34,8 +36,8 @@ class HealthController {
   controllers: [ApiController, HealthController],
   providers: [
     { provide: Db, useFactory: () => Db.connect() },
-    { provide: WorkerDb, useFactory: () => WorkerDb.connect() },
     { provide: WEBHOOK_SECRET_KEY, useFactory: () => loadWebhookSecretKey() },
+    { provide: WEBHOOK_DESTINATION_POLICY, useFactory: () => loadDestinationPolicy() },
     { provide: INGEST_LIMITER, useFactory: () => new TokenBucketLimiter(loadIngestLimits()) },
     { provide: TENANT_LIMITER, useFactory: () => new TokenBucketLimiter(loadTenantLimits()) },
     ApiKeysService,
@@ -46,6 +48,7 @@ class HealthController {
     InvoiceService,
     ReconciliationService,
     SubscriptionsService,
+    WebhookDeliveriesService,
     WebhooksService,
   ],
 })

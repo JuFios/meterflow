@@ -20,6 +20,7 @@ describe('migration 0006: encrypted webhook secrets', () => {
   it('moves starter plaintext secrets into encrypted storage', async () => {
     db = await createTestDatabase({ migrated: false });
     dir = migrationsDirUpTo(5);
+    const dirUpTo6 = migrationsDirUpTo(6);
     await migrate(db.pool, { dir });
     await db.pool.query(`INSERT INTO tenants (id, name) VALUES ($1, 'Acme')`, [DEMO.acme]);
     const inserted = await db.pool.query<{ id: string }>(
@@ -28,7 +29,11 @@ describe('migration 0006: encrypted webhook secrets', () => {
     );
     const endpointId = inserted.rows[0].id;
 
-    await migrate(db.pool);
+    try {
+      await migrate(db.pool, { dir: dirUpTo6 });
+    } finally {
+      fs.rmSync(dirUpTo6, { recursive: true, force: true });
+    }
 
     const refusal = await encryptLegacyWebhookSecrets(db.pool, null).then(
       () => undefined,

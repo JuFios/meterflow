@@ -1,19 +1,21 @@
-import { OnModuleDestroy } from '@nestjs/common';
+import { OnApplicationShutdown } from '@nestjs/common';
 import type { Pool, QueryResult, QueryResultRow } from 'pg';
 import { Queryable, connectFromEnv, inTenantTransaction } from './db';
 
 /**
- * The webhook dispatcher's connection, as the worker role. The outbox is a queue across all tenants, so it is
- * read and updated without a tenant scope (the role has permissive policies on `outbox` only). Endpoints and
- * their secrets are read only inside a transaction scoped to the message's tenant.
+ * The webhook dispatcher's connection, as the worker role. The outbox and the deliveries queue hold the messages of
+ * all tenants, so the worker reads the outbox and works the deliveries without a tenant scope (the role has
+ * permissive policies on those two tables only). Endpoints and their secrets are read only inside a transaction
+ * scoped to the delivery's tenant.
  */
-export class WorkerDb implements OnModuleDestroy {
+export class WorkerDb implements OnApplicationShutdown {
   private closed = false;
 
   constructor(private readonly pool: Pool) {}
 
-  static async connect(): Promise<WorkerDb> {
-    return new WorkerDb(await connectFromEnv('WORKER_DATABASE_URL', 5));
+  /** `poolSize`: one connection per delivery sent at once, plus the claim. */
+  static async connect(poolSize = 5): Promise<WorkerDb> {
+    return new WorkerDb(await connectFromEnv('WORKER_DATABASE_URL', poolSize));
   }
 
   queue<R extends QueryResultRow = QueryResultRow>(text: string, params?: unknown[]): Promise<QueryResult<R>> {
@@ -30,7 +32,11 @@ export class WorkerDb implements OnModuleDestroy {
     await this.pool.end();
   }
 
-  onModuleDestroy(): Promise<void> {
+  /**
+   * Nest runs the destroy hooks of all providers at once, and the dispatcher's waits for the attempts in flight, which
+   * still record their results here. Shutdown hooks run after every destroy hook, so the pool closes only then.
+   */
+  onApplicationShutdown(): Promise<void> {
     return this.close();
   }
 }

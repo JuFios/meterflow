@@ -1,46 +1,47 @@
-import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
-import { sign } from '@meterflow/billing-core';
+import { BadRequestException, ConflictException, Inject, Injectable } from '@nestjs/common';
 import { randomBytes } from 'crypto';
 import { WEBHOOK_SECRET_KEY } from './config';
 import { Db } from './db';
-import { openSecret, sealSecret, webhookSecretAad } from './secret-box';
-import { WorkerDb } from './worker-db';
+import { sealSecret, webhookSecretAad } from './secret-box';
+import { DestinationPolicy, WEBHOOK_DESTINATION_POLICY, checkEndpointUrl } from './webhook-destination';
 
-interface OutboxRow {
-  id: string;
-  tenant_id: string;
-  type: string;
-  payload: unknown;
-}
+/**
+ * Endpoints one tenant may have. Every message is sent to each of them, so the number bounds the work one message
+ * makes for the dispatcher and how much one tenant can make the server send. Enforced by the database (migration
+ * 0021, `webhook_endpoints_limit`) for every writer, under a per-tenant lock; the API answers 409 when it refuses.
+ */
+export const MAX_ENDPOINTS_PER_TENANT = 20;
+
+/** How long the previous secret of a rotated endpoint stays valid. */
+export const PREVIOUS_SECRET_HOURS = 24;
 
 @Injectable()
-export class WebhooksService implements OnModuleInit, OnModuleDestroy {
-  private readonly logger = new Logger(WebhooksService.name);
-  private timer?: NodeJS.Timeout;
-
+export class WebhooksService {
   constructor(
     private readonly db: Db,
-    private readonly workerDb: WorkerDb,
     @Inject(WEBHOOK_SECRET_KEY) private readonly key: Buffer,
+    @Inject(WEBHOOK_DESTINATION_POLICY) private readonly policy: DestinationPolicy,
   ) {}
 
-  onModuleInit(): void {
-    const every = Number(process.env.DISPATCH_INTERVAL_MS ?? 2000);
-    this.timer = setInterval(() => void this.dispatch().catch((e: Error) => this.logger.error(e.message)), every);
-  }
-
-  onModuleDestroy(): void {
-    if (this.timer) clearInterval(this.timer);
-  }
-
   // The signing secret is generated here and returned only by this call; it is stored encrypted.
-  async createEndpoint(tenantId: string, url: string) {
+  // The URL is checked against the destination policy and stored in its normal form. The database counts the
+  // tenant's endpoints under a per-tenant lock, so concurrent requests cannot together pass the endpoint limit.
+  async createEndpoint(tenantId: string, url: unknown) {
+    const check = checkEndpointUrl(url, this.policy);
+    if (!check.ok) throw new BadRequestException(check.reason);
     const secret = `whsec_${randomBytes(32).toString('base64url')}`;
     const { id, url: storedUrl } = await this.db.withTenant(tenantId, async (q) => {
-      const { rows } = await q.query<{ id: string; url: string }>(
-        `INSERT INTO webhook_endpoints (tenant_id, url) VALUES ($1, $2) RETURNING id, url`,
-        [tenantId, url],
-      );
+      const { rows } = await q
+        .query<{ id: string; url: string }>(
+          `INSERT INTO webhook_endpoints (tenant_id, url) VALUES ($1, $2) RETURNING id, url`,
+          [tenantId, check.url.href],
+        )
+        .catch((err: { code?: string; constraint?: string }) => {
+          if (err.code === '23514' && err.constraint === 'webhook_endpoints_limit') {
+            throw new ConflictException(`a tenant may have at most ${MAX_ENDPOINTS_PER_TENANT} webhook endpoints`);
+          }
+          throw err;
+        });
       const endpoint = rows[0];
       const sealed = sealSecret(secret, this.key, webhookSecretAad(tenantId, String(endpoint.id)));
       await q.query(
@@ -52,52 +53,58 @@ export class WebhooksService implements OnModuleInit, OnModuleDestroy {
     return { id, url: storedUrl, secret };
   }
 
+  /**
+   * Gives an endpoint a new secret, returned only by this call. The current secret stays valid for
+   * `PREVIOUS_SECRET_HOURS` more, so receivers can switch without missing a delivery; any older secret still in its
+   * overlap expires now, so at most two are valid. Rotations of one endpoint wait for each other on an advisory
+   * lock: two at once would otherwise both try to insert the one current secret and fail on its unique index. Times
+   * are taken after the lock, so a rotation that waited never dates an expiry before the secret it ends was created.
+   * `previousSecretExpiresAt` is when the replaced secret stops being valid, null when the endpoint had no current
+   * secret. Null when the tenant has no such endpoint.
+   */
+  async rotateSecret(
+    tenantId: string,
+    endpointId: string,
+  ): Promise<{ id: string; secret: string; previousSecretExpiresAt: string | null } | null> {
+    const secret = `whsec_${randomBytes(32).toString('base64url')}`;
+    return this.db.withTenant(tenantId, async (q) => {
+      await q.query(`SELECT pg_advisory_xact_lock(hashtextextended('webhook_endpoints/' || $1 || '/' || $2, 0))`, [
+        tenantId,
+        endpointId,
+      ]);
+      const endpoint = await q.query('SELECT id FROM webhook_endpoints WHERE tenant_id = $1 AND id = $2', [
+        tenantId,
+        endpointId,
+      ]);
+      if (endpoint.rows.length === 0) return null;
+      await q.query(
+        `UPDATE webhook_secrets SET expires_at = statement_timestamp()
+          WHERE tenant_id = $1 AND endpoint_id = $2 AND expires_at > statement_timestamp()`,
+        [tenantId, endpointId],
+      );
+      const previous = await q.query<{ expires_at: Date }>(
+        `UPDATE webhook_secrets SET expires_at = statement_timestamp() + make_interval(hours => $3)
+          WHERE tenant_id = $1 AND endpoint_id = $2 AND expires_at IS NULL
+          RETURNING expires_at`,
+        [tenantId, endpointId, PREVIOUS_SECRET_HOURS],
+      );
+      const sealed = sealSecret(secret, this.key, webhookSecretAad(tenantId, endpointId));
+      await q.query(
+        `INSERT INTO webhook_secrets (tenant_id, endpoint_id, ciphertext, nonce, auth_tag) VALUES ($1, $2, $3, $4, $5)`,
+        [tenantId, endpointId, sealed.ciphertext, sealed.nonce, sealed.tag],
+      );
+      return {
+        id: endpointId,
+        secret,
+        previousSecretExpiresAt: previous.rows[0] ? previous.rows[0].expires_at.toISOString() : null,
+      };
+    });
+  }
+
   async listEndpoints(tenantId: string) {
     const { rows } = await this.db.withTenant(tenantId, (q) =>
       q.query(`SELECT id, url FROM webhook_endpoints WHERE tenant_id = $1`, [tenantId]),
     );
     return rows;
-  }
-
-  async dispatch(): Promise<number> {
-    const { rows } = await this.workerDb.queue<OutboxRow>(
-      `SELECT id, tenant_id, type, payload FROM outbox WHERE delivered_at IS NULL ORDER BY id LIMIT 50`,
-    );
-    for (const msg of rows) {
-      await this.workerDb.queue(`UPDATE outbox SET delivered_at = now() WHERE id = $1`, [msg.id]);
-      const { rows: endpoints } = await this.workerDb.withTenant(msg.tenant_id, (q) =>
-        q.query<{ id: string; url: string; ciphertext: Buffer; nonce: Buffer; auth_tag: Buffer }>(
-          `SELECT e.id, e.url, s.ciphertext, s.nonce, s.auth_tag
-             FROM webhook_endpoints e
-             JOIN webhook_secrets s ON s.tenant_id = e.tenant_id AND s.endpoint_id = e.id AND s.expires_at IS NULL
-            WHERE e.tenant_id = $1`,
-          [msg.tenant_id],
-        ),
-      );
-      for (const ep of endpoints) {
-        let secret: string;
-        try {
-          secret = openSecret(
-            { ciphertext: ep.ciphertext, nonce: ep.nonce, tag: ep.auth_tag },
-            this.key,
-            webhookSecretAad(msg.tenant_id, String(ep.id)),
-          );
-        } catch {
-          this.logger.warn(`webhook endpoint ${ep.id}: secret cannot be decrypted, delivery skipped`);
-          continue;
-        }
-        const body = JSON.stringify({ id: msg.id, type: msg.type, data: msg.payload });
-        try {
-          await fetch(ep.url, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json', 'x-meterflow-signature': sign(secret, body) },
-            body,
-          });
-        } catch (e) {
-          this.logger.warn(`delivery to ${ep.url} failed: ${(e as Error).message}`);
-        }
-      }
-    }
-    return rows.length;
   }
 }

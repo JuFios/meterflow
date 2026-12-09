@@ -51,5 +51,14 @@ jobs:
           docker compose up -d api
           curl -fsS --retry 20 --retry-all-errors --retry-delay 1 localhost:3001/health
           curl -fsS -H "x-api-key: mf_acacacacacac0001_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" localhost:3001/v1/customers | grep -q 'Acme Rockets'
+      - name: both webhook workers start
+        run: |
+          docker compose up -d --no-recreate worker
+          for i in $(seq 1 30); do
+            [ "$(docker compose logs worker | grep -c 'webhook dispatcher started')" -ge 2 ] && break
+            sleep 1
+          done
+          [ "$(docker compose logs worker | grep -c 'webhook dispatcher started')" -eq 2 ]
+          [ "$(docker compose ps --status running --quiet worker | wc -l)" -eq 2 ]
       - if: always()
         run: docker compose logs --no-color && docker compose down -v

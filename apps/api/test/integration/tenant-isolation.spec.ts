@@ -1,10 +1,10 @@
 import { Logger } from '@nestjs/common';
-import { verify } from '@meterflow/billing-core';
+import { verifyWebhook } from '@meterflow/billing-core';
 import { randomBytes, randomUUID } from 'crypto';
 import { createServer } from 'http';
 import type { AddressInfo } from 'net';
-import { WebhooksService } from '../../src/webhooks.service';
 import { DEMO, seedDemo } from '../../src/seed';
+import { startDispatcher } from './support/dispatcher';
 import { TestApi, startTestApi } from './support/http';
 import { DEMO_KEYS } from './support/keys';
 import { TestDatabase, createTestDatabase } from './support/test-db';
@@ -66,12 +66,14 @@ interface AcmeIds {
   invoice: string;
   keys: string[];
   webhook: string;
+  delivery: string;
 }
 
 interface MatrixContext {
   api: TestApi;
   db: TestDatabase;
   acme: AcmeIds;
+  connectAs: 'roles' | 'owner';
 }
 
 interface MatrixRow {
@@ -300,7 +302,7 @@ const matrix: MatrixRow[] = [
   },
   {
     name: "the dispatcher delivers a tenant's messages only to that tenant's endpoints",
-    check: async ({ api, db }) => {
+    check: async ({ api, db, connectAs }) => {
       const acmeReceiver = await startReceiver();
       const globexReceiver = await startReceiver();
       try {
@@ -318,20 +320,92 @@ const matrix: MatrixRow[] = [
         ]);
 
         const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
-        await api.get(WebhooksService).dispatch();
+        const d = await startDispatcher(db, { connectAs });
+        try {
+          await d.runOnce();
+        } finally {
+          await d.close();
+        }
 
         // The secrets' associated data would also stop a delivery to another tenant's endpoint; the endpoint
         // must not even be considered, or the code line would rest on the encryption alone.
         const lines = warn.mock.calls.map((c) => String(c[0]));
         expect(lines.filter((l) => l.startsWith(`webhook endpoint ${globexEndpoint.body.id}:`))).toEqual([]);
         expect(acmeReceiver.received.length).toBeGreaterThan(0);
-        for (const r of acmeReceiver.received) expect(verify(acmeEndpoint.body.secret, r.body, r.signature)).toBe(true);
+        for (const r of acmeReceiver.received) {
+          const t = Number(/^t=(\d+)/.exec(r.signature)![1]);
+          expect(verifyWebhook(r.signature, r.body, [acmeEndpoint.body.secret], t)).toEqual({ ok: true });
+        }
         expect(globexReceiver.received).toHaveLength(0);
       } finally {
         jest.restoreAllMocks();
         await acmeReceiver.close();
         await globexReceiver.close();
       }
+    },
+  },
+  {
+    name: "another tenant's endpoint secret cannot be rotated",
+    check: async ({ api, db }) => {
+      const endpoint = await api.request('POST', '/v1/webhooks', {
+        key: DEMO_KEYS.acme,
+        body: { url: 'http://127.0.0.1:9/hook' },
+      });
+      expect(endpoint.status).toBe(201);
+      const secretsOf = () =>
+        db.pool.query<{ id: string; expires_at: Date | null }>(
+          'SELECT id, expires_at FROM webhook_secrets WHERE endpoint_id = $1 ORDER BY id',
+          [endpoint.body.id],
+        );
+      const before = await secretsOf();
+
+      const res = await api.request('POST', `/v1/webhooks/${endpoint.body.id}/rotate-secret`, {
+        key: DEMO_KEYS.globex,
+      });
+
+      expect(res.status).toBe(404);
+      const after = await secretsOf();
+      expect(after.rows).toHaveLength(1);
+      expect(after.rows[0].expires_at).toBeNull();
+      expect(after.rows[0].id).toBe(before.rows[0].id);
+    },
+  },
+  {
+    name: "another tenant's delivery attempts are not found",
+    check: async ({ api, acme }) => {
+      const own = await api.request('GET', `/v1/webhooks/deliveries/${acme.delivery}/attempts`, { key: DEMO_KEYS.acme });
+      expect(own.status).toBe(200);
+      const foreign = await api.request('GET', `/v1/webhooks/deliveries/${acme.delivery}/attempts`, {
+        key: DEMO_KEYS.globex,
+      });
+      const missing = await api.request('GET', '/v1/webhooks/deliveries/999999/attempts', { key: DEMO_KEYS.globex });
+      expect(foreign.status).toBe(404);
+      expect(foreign.body).toEqual(missing.body);
+    },
+  },
+  {
+    name: "another tenant's delivery cannot be retried",
+    check: async ({ api, db, acme }) => {
+      await db.pool.query(`UPDATE webhook_deliveries SET status = 'dead' WHERE id = $1`, [acme.delivery]);
+      const foreign = await api.request('POST', `/v1/webhooks/deliveries/${acme.delivery}/retry`, {
+        key: DEMO_KEYS.globex,
+      });
+      const missing = await api.request('POST', '/v1/webhooks/deliveries/999999/retry', { key: DEMO_KEYS.globex });
+      expect(foreign.status).toBe(404);
+      expect(foreign.body).toEqual(missing.body);
+      const { rows } = await db.pool.query('SELECT status FROM webhook_deliveries WHERE id = $1', [acme.delivery]);
+      expect(rows).toEqual([{ status: 'dead' }]);
+    },
+  },
+  {
+    name: "the deliveries list shows only the caller's deliveries",
+    check: async ({ api, acme }) => {
+      const own = await api.request('GET', '/v1/webhooks/deliveries', { key: DEMO_KEYS.acme });
+      expect(idsOf(own.body)).toContain(acme.delivery);
+      const res = await api.request('GET', '/v1/webhooks/deliveries', { key: DEMO_KEYS.globex });
+      expect(res.status).toBe(200);
+      expect(idsOf(res.body)).not.toContain(acme.delivery);
+      expect(res.body).toEqual([]);
     },
   },
   {
@@ -475,6 +549,14 @@ describe.each([
       body: { url: 'http://127.0.0.1:9/hook' }, // a closed local port: dispatch tests never reach the network
     });
     expect(webhook.status).toBe(201);
+    // The owner queues a message; the trigger creates the delivery to the endpoint above.
+    await db.pool.query(`INSERT INTO outbox (tenant_id, type, payload) VALUES ($1, 'invoice.issued', '{}')`, [
+      DEMO.acme,
+    ]);
+    const delivery = await db.pool.query<{ id: string }>('SELECT id FROM webhook_deliveries WHERE tenant_id = $1', [
+      DEMO.acme,
+    ]);
+    expect(delivery.rows).toHaveLength(1);
     const extra = await api.request('POST', '/v1/api-keys', {
       key: DEMO_KEYS.acme,
       body: { name: 'extra' },
@@ -488,6 +570,7 @@ describe.each([
       invoice: String(run.body.invoiceIds[0]),
       keys: idsOf(keys.body),
       webhook: String(webhook.body.id),
+      delivery: String(delivery.rows[0].id),
     };
     expect(acme.keys.length).toBeGreaterThanOrEqual(2);
   });
@@ -498,7 +581,7 @@ describe.each([
   });
 
   it.each(matrix.map((row) => [row.name, row] as const))('%s', async (_name, row) => {
-    await row.check({ api, db, acme });
+    await row.check({ api, db, acme, connectAs });
   });
 
   it('shows the owner its own resources', async () => {

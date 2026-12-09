@@ -1,4 +1,5 @@
 import { KEY_BYTES } from './secret-box';
+import { DestinationPolicy } from './webhook-destination';
 
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 
@@ -53,5 +54,81 @@ export function loadTenantLimits(env: NodeJS.ProcessEnv = process.env): RateLimi
   return {
     ratePerSecond: positiveInt(env, 'TENANT_RATE_PER_SECOND', 50),
     burst: positiveInt(env, 'TENANT_BURST', 100),
+  };
+}
+
+export interface WebhookDeliveryConfig {
+  /** Pause between two passes of the dispatcher. */
+  pollIntervalMs: number;
+  /** Deadline of one attempt, from connecting until the receiver's status line and headers arrive. */
+  timeoutMs: number;
+  /** Deliveries one pass claims and sends at once. */
+  batchSize: number;
+}
+
+/** Injection token of the webhook dispatcher's settings. */
+export const WEBHOOK_DELIVERY_CONFIG = Symbol('WEBHOOK_DELIVERY_CONFIG');
+
+function intInRange(env: NodeJS.ProcessEnv, name: string, fallback: number, min: number, max: number): number {
+  const raw = env[name]?.trim();
+  if (raw === undefined || raw === '') return fallback;
+  const value = /^\d+$/.test(raw) ? Number(raw) : NaN;
+  if (!(value >= min && value <= max)) throw new Error(`${name} must be an integer between ${min} and ${max}`);
+  return value;
+}
+
+/**
+ * The month close's settings: `BILLING_CLOSE_INTERVAL_MS` (pause between two checks) and
+ * `BILLING_CLOSE_DELAY_MINUTES` (grace window after a month ends). The first check comes a few seconds after start,
+ * so workers that restart often still close the month.
+ */
+export interface MonthCloseConfig {
+  /** Pause between the start and the first check. */
+  startDelayMs: number;
+  /** Pause between two checks for a month to close. */
+  intervalMs: number;
+  /** How long after a month ends the worker waits before closing it. */
+  delayMinutes: number;
+}
+
+export const MONTH_CLOSE_CONFIG = Symbol('MONTH_CLOSE_CONFIG');
+
+export function loadMonthCloseConfig(env: NodeJS.ProcessEnv = process.env): MonthCloseConfig {
+  return {
+    startDelayMs: 5000,
+    intervalMs: intInRange(env, 'BILLING_CLOSE_INTERVAL_MS', 300_000, 1000, 86_400_000),
+    delayMinutes: intInRange(env, 'BILLING_CLOSE_DELAY_MINUTES', 60, 0, 10_080),
+  };
+}
+
+/**
+ * The webhook dispatcher's settings: `DISPATCH_INTERVAL_MS` (pause between passes), `WEBHOOK_TIMEOUT_MS` (deadline
+ * of one attempt) and `WEBHOOK_BATCH_SIZE` (deliveries sent at once). A delivery's lease lasts 60 seconds, so the
+ * deadline is capped well below it.
+ */
+export function loadWebhookDeliveryConfig(env: NodeJS.ProcessEnv = process.env): WebhookDeliveryConfig {
+  return {
+    pollIntervalMs: intInRange(env, 'DISPATCH_INTERVAL_MS', 2000, 100, 3_600_000),
+    timeoutMs: intInRange(env, 'WEBHOOK_TIMEOUT_MS', 10_000, 1000, 30_000),
+    batchSize: intInRange(env, 'WEBHOOK_BATCH_SIZE', 20, 1, 100),
+  };
+}
+
+function booleanFlag(env: NodeJS.ProcessEnv, name: string): boolean {
+  const raw = env[name]?.trim();
+  if (raw === undefined || raw === '' || raw === 'false') return false;
+  if (raw === 'true') return true;
+  throw new Error(`${name} must be true or false`);
+}
+
+/**
+ * Which webhook destinations are allowed: `WEBHOOK_ALLOW_HTTP` (plain http besides https) and
+ * `WEBHOOK_ALLOW_PRIVATE_ADDRESSES` (loopback, private and other non-public addresses). Both are off in production;
+ * development with a local receiver may turn them on. Each is `true` or `false`; unset means false.
+ */
+export function loadDestinationPolicy(env: NodeJS.ProcessEnv = process.env): DestinationPolicy {
+  return {
+    allowHttp: booleanFlag(env, 'WEBHOOK_ALLOW_HTTP'),
+    allowPrivateAddresses: booleanFlag(env, 'WEBHOOK_ALLOW_PRIVATE_ADDRESSES'),
   };
 }

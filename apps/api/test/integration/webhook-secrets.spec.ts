@@ -1,13 +1,12 @@
 import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { verify } from '@meterflow/billing-core';
+import { verifyWebhook } from '@meterflow/billing-core';
 import { createServer, Server } from 'http';
 import type { AddressInfo } from 'net';
 import { AppModule } from '../../src/app.module';
 import { Db } from '../../src/db';
-import { WebhooksService } from '../../src/webhooks.service';
-import { WorkerDb } from '../../src/worker-db';
 import { DEMO, seedDemo } from '../../src/seed';
+import { startDispatcher } from './support/dispatcher';
 import { TestApi, startTestApi } from './support/http';
 import { DEMO_KEYS, TEST_WEBHOOK_KEY } from './support/keys';
 import { TestDatabase, createTestDatabase } from './support/test-db';
@@ -108,8 +107,11 @@ describe('webhook secrets', () => {
     expect(dumps.rows.length).toBeGreaterThanOrEqual(4);
     for (const row of dumps.rows) expect(row.t).not.toContain(secret);
 
-    const { rows } = await db.pool.query('SELECT legacy_secret FROM webhook_endpoints');
-    expect(rows).toEqual([{ legacy_secret: null }]);
+    const { rows } = await db.pool.query(
+      `SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'webhook_endpoints' AND column_name = 'legacy_secret'`,
+    );
+    expect(rows).toEqual([]);
   });
 
   it('the dispatcher signs with the decrypted secret', async () => {
@@ -117,11 +119,18 @@ describe('webhook secrets', () => {
     const created = await createEndpoint(url);
     await queueMessage();
 
-    await api.get(WebhooksService).dispatch();
+    const d = await startDispatcher(db);
+    try {
+      await d.runOnce();
+    } finally {
+      await d.close();
+    }
 
     expect(received).toHaveLength(1);
     expect(received[0].signature).toBeDefined();
-    expect(verify(created.body.secret, received[0].body, received[0].signature as string)).toBe(true);
+    const header = received[0].signature as string;
+    const t = Number(/^t=(\d+)/.exec(header)![1]);
+    expect(verifyWebhook(header, received[0].body, [created.body.secret], t)).toEqual({ ok: true });
   });
 
   it('skips an endpoint whose secret cannot be decrypted and logs only its id', async () => {
@@ -133,7 +142,12 @@ describe('webhook secrets', () => {
     await queueMessage();
     const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
 
-    await api.get(WebhooksService).dispatch();
+    const d = await startDispatcher(db);
+    try {
+      await d.runOnce();
+    } finally {
+      await d.close();
+    }
 
     expect(received).toHaveLength(0);
     const lines = warn.mock.calls.map((c) => String(c[0]));
@@ -151,9 +165,7 @@ describe('webhook secrets', () => {
     try {
       const builder = Test.createTestingModule({ imports: [AppModule] })
         .overrideProvider(Db)
-        .useValue(db.app)
-        .overrideProvider(WorkerDb)
-        .useValue(db.worker);
+        .useValue(db.app);
       const error = await builder.compile().then(
         () => undefined,
         (e: Error) => e,

@@ -7,6 +7,14 @@ import { lockPeriodExclusive } from './period-lock';
 
 export type DocumentStatus = 'draft' | 'issued' | 'void';
 
+export interface RunOptions {
+  /**
+   * Leaves out a customer whose regular invoice of the month was voided and not billed again. Billing such a month
+   * again is the tenant's decision, so the automatic month close sets this; a run requested through the API does not.
+   */
+  leaveVoided?: boolean;
+}
+
 export interface RunResult {
   month: string;
   invoiceIds: number[];
@@ -34,7 +42,7 @@ export class InvoiceService {
    * period's usage costs now and what was already billed. Each mark is its own transaction, and a mark is removed
    * by the transaction that handles it, so parallel runs create one adjustment per mark.
    */
-  async run(tenantId: string, month: string): Promise<RunResult> {
+  async run(tenantId: string, month: string, options: RunOptions = {}): Promise<RunResult> {
     const period = monthPeriod(month);
     const start = period.start.toISOString();
     const end = period.end.toISOString();
@@ -69,6 +77,17 @@ export class InvoiceService {
     for (const customerId of customers) {
       const result = await this.db.withTenant(tenantId, async (q) => {
         await lockPeriodExclusive(q, tenantId, start);
+        if (options.leaveVoided) {
+          // Checked under the period lock, which a void takes too: no void commits between this check and the
+          // invoice written below, so a voided customer is either seen here or voided only after this run.
+          const state = await q.query<{ voided: boolean; live: boolean }>(
+            `SELECT coalesce(bool_or(status = 'void'), false) AS voided, coalesce(bool_or(status <> 'void'), false) AS live
+               FROM invoices
+              WHERE tenant_id = $1 AND customer_id = $2 AND period_start = $3 AND kind = 'regular'`,
+            [tenantId, customerId, period.start],
+          );
+          if (state.rows[0].voided && !state.rows[0].live) return null;
+        }
         const rated = await this.rateCustomerPeriod(q, tenantId, customerId, period);
         await q.query(
           `INSERT INTO invoices (tenant_id, customer_id, period_start, period_end, total_cents, status)
@@ -83,7 +102,7 @@ export class InvoiceService {
             FOR UPDATE`,
           [tenantId, customerId, period.start],
         );
-        // Voided between the insert and the lock by a concurrent request; the next run bills the period again.
+        // A guard only: a void takes the period lock held here, so it cannot land between the insert and this lock.
         if (current.rows.length === 0) throw new ConflictException('the invoice changed while billing; run again');
         const invoiceId = Number(current.rows[0].id);
         if (current.rows[0].status === 'issued') {
@@ -134,7 +153,7 @@ export class InvoiceService {
         ]);
         return { customerId, invoiceId, status: 'issued' as const };
       });
-      results.push(result);
+      if (result !== null) results.push(result);
     }
     const adjustmentIds = await this.adjustLatePeriods(tenantId, start);
     return { month, invoiceIds: results.map((r) => r.invoiceId), adjustmentIds, results };
