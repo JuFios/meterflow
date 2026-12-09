@@ -14,7 +14,10 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  * `readOnlySnapshot` opens the transaction at REPEATABLE READ and READ ONLY. Under READ COMMITTED every statement
  * sees a new snapshot, so an event committed between two queries of a report would show up in one and not in the
  * other and produce a false difference. At REPEATABLE READ all statements read the snapshot taken by the first one.
- * The level must be part of BEGIN: it cannot be changed after the first query.
+ * Every other transaction runs at READ COMMITTED, named in BEGIN rather than taken from the server's default: the
+ * database's own checks (migration 0021) accept writes only at that level, so a server configured for another
+ * default must not turn every write into an error. The level must be part of BEGIN: it cannot be changed after the
+ * first query.
  */
 export async function inTenantTransaction<T>(
   pool: Pool,
@@ -26,7 +29,8 @@ export async function inTenantTransaction<T>(
   const client = await pool.connect();
   let broken: Error | undefined;
   try {
-    await client.query(opts.readOnlySnapshot ? 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' : 'BEGIN');
+    const begin = opts.readOnlySnapshot ? 'REPEATABLE READ READ ONLY' : 'READ COMMITTED';
+    await client.query(`BEGIN ISOLATION LEVEL ${begin}`);
     await client.query(`SELECT set_config('app.tenant_id', $1, true)`, [tenantId]);
     const result = await fn(client);
     await client.query('COMMIT');
