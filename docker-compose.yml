@@ -29,8 +29,13 @@ services:
       INGEST_BURST: 10000
       TENANT_RATE_PER_SECOND: 50
       TENANT_BURST: 100
+      # The API serves /metrics on this port, apart from the public one.
+      API_METRICS_PORT: 9465
     depends_on: { postgres: { condition: service_healthy }, migrate: { condition: service_completed_successfully } }
-    ports: ["3001:3001"]
+    # The metrics port is published on 127.0.0.1 only, so a scraper or a developer on this machine can read it but it
+    # is never exposed on the host's network interfaces. The API runs one replica, so unlike the worker's the port
+    # does not collide.
+    ports: ["3001:3001", "127.0.0.1:9465:9465"]
   # Sends webhooks. Two replicas compete for the same deliveries; leases keep each one sent by one of them at a time.
   worker:
     image: meterflow-api:local

@@ -137,8 +137,8 @@ export function loadDestinationPolicy(env: NodeJS.ProcessEnv = process.env): Des
   };
 }
 
-export interface WorkerMetricsConfig {
-  /** Port of the worker's metrics endpoint; 0 runs no server. */
+export interface MetricsServerConfig {
+  /** Port of a metrics server; 0 runs no server. */
   port: number;
 }
 
@@ -146,6 +146,14 @@ export interface WorkerMetricsConfig {
 export const WORKER_METRICS_CONFIG = Symbol('WORKER_METRICS_CONFIG');
 
 /** The worker's metrics endpoint: `WORKER_METRICS_PORT` (0-65535, default 9464; 0 turns the server off). */
-export function loadWorkerMetricsConfig(env: NodeJS.ProcessEnv = process.env): WorkerMetricsConfig {
+export function loadWorkerMetricsConfig(env: NodeJS.ProcessEnv = process.env): MetricsServerConfig {
   return { port: intInRange(env, 'WORKER_METRICS_PORT', 9464, 0, 65_535) };
+}
+
+/** Injection token of the API's metrics server settings. */
+export const API_METRICS_CONFIG = Symbol('API_METRICS_CONFIG');
+
+/** The API's metrics endpoint: `API_METRICS_PORT` (0-65535, default 9465; 0 turns the server off). */
+export function loadApiMetricsConfig(env: NodeJS.ProcessEnv = process.env): MetricsServerConfig {
+  return { port: intInRange(env, 'API_METRICS_PORT', 9465, 0, 65_535) };
 }

@@ -1,5 +1,6 @@
 import { randomBytes } from 'crypto';
 import {
+  loadApiMetricsConfig,
   loadDestinationPolicy,
   loadIngestLimits,
   loadTenantLimits,
@@ -162,5 +163,20 @@ describe('loadWorkerMetricsConfig', () => {
 
   it.each(['abc', '70000', '-1', '1.5'])('rejects %s', (value) => {
     expect(() => loadWorkerMetricsConfig({ WORKER_METRICS_PORT: value })).toThrow('WORKER_METRICS_PORT');
+  });
+});
+
+describe('loadApiMetricsConfig', () => {
+  it('defaults to port 9465', () => {
+    expect(loadApiMetricsConfig({})).toEqual({ port: 9465 });
+  });
+
+  it('reads the port and accepts 0, which turns the server off', () => {
+    expect(loadApiMetricsConfig({ API_METRICS_PORT: '9100' })).toEqual({ port: 9100 });
+    expect(loadApiMetricsConfig({ API_METRICS_PORT: '0' })).toEqual({ port: 0 });
+  });
+
+  it.each(['abc', '70000', '-1', '1.5'])('rejects %s', (value) => {
+    expect(() => loadApiMetricsConfig({ API_METRICS_PORT: value })).toThrow('API_METRICS_PORT');
   });
 });

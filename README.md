@@ -186,9 +186,9 @@ The API and the worker write one JSON object per line: `time`, `level`, `context
 
 - `GET /health` says the process is up; it does not touch the database.
 - `GET /ready` answers `{"status":"ready"}` when the database answers a `SELECT 1` within 1 s and the API is not shutting down, and 503 `{"status":"not_ready"}` otherwise. The 1 s includes waiting for a free connection of the API's pool, so an instance whose 20 connections stay busy for longer also reports not ready. Shutdown sets the flag first, but the HTTP server closes right after it, without a drain period: a load balancer learns of the shutdown from refused connections, not from this endpoint (a drain delay is not built).
-- `GET /metrics` returns the Prometheus text format. It needs no API key and is meant to be scraped from the internal network only; do not expose it to the internet. It carries no tenant ids, customer ids, paths with ids or keys: every label has a small fixed set of values, and requests are grouped by the matched route pattern.
+- `GET /metrics` returns the Prometheus text format. The API serves it on `API_METRICS_PORT` (default 9465; 0 turns the server off; any other path answers 404), a server of its own and not the public API port, so exposing the API does not expose platform-wide counts. It needs no API key and is meant to be scraped from the internal network only; compose publishes it on 127.0.0.1 only. A port that cannot be bound stops the API at start. It carries no tenant ids, customer ids, paths with ids or keys: every label has a small fixed set of values, and requests are grouped by the matched route pattern.
 
-None of the three routes is behind the API key guard or the tenant rate limit.
+`/health` and `/ready` are not behind the API key guard or the tenant rate limit. `/metrics` needs no key because it is not on the public port.
 
 | Metric | Labels | Meaning |
 | --- | --- | --- |
@@ -203,7 +203,7 @@ None of the three routes is behind the API key guard or the tenant rate limit.
 
 ### Worker metrics
 
-The worker serves `GET /metrics` on `WORKER_METRICS_PORT` (default 9464; 0 turns the server off; any other path answers 404). Compose does not publish the port, because the two replicas would collide on it: a scraper on the compose network reaches each replica. Like the API's, it is meant for the internal network only. A port that cannot be bound stops the worker at start.
+The worker serves `GET /metrics` with the same server as the API, on `WORKER_METRICS_PORT` (default 9464; 0 turns the server off; any other path answers 404). Compose does not publish the port, because the two replicas would collide on it: a scraper on the compose network reaches each replica. Like the API's, it is meant for the internal network only. A port that cannot be bound stops the worker at start.
 
 | Metric | Labels | Meaning |
 | --- | --- | --- |

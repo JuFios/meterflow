@@ -1,24 +1,23 @@
-import { Controller, Get, Header, OnModuleDestroy, ServiceUnavailableException } from '@nestjs/common';
+import { Controller, Get, OnModuleDestroy, ServiceUnavailableException } from '@nestjs/common';
 import { Db } from './db';
-import { ApiMetrics } from './metrics';
 
 /** How long the readiness check waits for the database. */
 const READY_TIMEOUT_MS = 1000;
 
 /**
- * Routes for the platform around the API, outside the API key guard and the tenant rate limit: liveness, readiness
- * and metrics.
+ * Routes for the platform around the API, outside the API key guard and the tenant rate limit: liveness and readiness.
+ * Metrics are served on `API_METRICS_PORT`.
  */
 @Controller()
 export class OpsController implements OnModuleDestroy {
   private shuttingDown = false;
 
-  constructor(
-    private readonly db: Db,
-    private readonly metrics: ApiMetrics,
-  ) {}
+  constructor(private readonly db: Db) {}
 
-  /** Nest runs destroy hooks before it closes the HTTP server, so a load balancer stops sending requests first. */
+  /**
+   * Readiness is refused from the moment shutdown starts. Nest closes the HTTP server right after the destroy hooks,
+   * with no drain period.
+   */
   onModuleDestroy(): void {
     this.shuttingDown = true;
   }
@@ -39,11 +38,5 @@ export class OpsController implements OnModuleDestroy {
       }
     }
     throw new ServiceUnavailableException({ status: 'not_ready' });
-  }
-
-  @Get('metrics')
-  @Header('content-type', 'text/plain; version=0.0.4; charset=utf-8')
-  metricsText(): Promise<string> {
-    return this.metrics.registry.metrics();
   }
 }

@@ -4,9 +4,12 @@ import { ApiKeysService } from './api-keys.service';
 import { ApiKeyGuard } from './auth';
 import { CustomersService } from './customers.service';
 import {
+  API_METRICS_CONFIG,
   INGEST_LIMITER,
+  MetricsServerConfig,
   TENANT_LIMITER,
   WEBHOOK_SECRET_KEY,
+  loadApiMetricsConfig,
   loadDestinationPolicy,
   loadIngestLimits,
   loadTenantLimits,
@@ -16,6 +19,7 @@ import { Db } from './db';
 import { EventsService } from './events.service';
 import { InvoiceService } from './invoice.service';
 import { ApiMetrics, Metrics } from './metrics';
+import { MetricsServer } from './metrics-server';
 import { OpsController } from './ops.controller';
 import { TokenBucketLimiter } from './rate-limit';
 import { ReconciliationService } from './reconciliation.service';
@@ -34,6 +38,12 @@ import { WebhooksService } from './webhooks.service';
     { provide: INGEST_LIMITER, useFactory: () => new TokenBucketLimiter(loadIngestLimits()) },
     { provide: TENANT_LIMITER, useFactory: () => new TokenBucketLimiter(loadTenantLimits()) },
     ApiMetrics,
+    { provide: API_METRICS_CONFIG, useFactory: () => loadApiMetricsConfig() },
+    {
+      provide: MetricsServer,
+      useFactory: (m: ApiMetrics, c: MetricsServerConfig) => new MetricsServer(m.registry, c, 'API_METRICS_PORT'),
+      inject: [ApiMetrics, API_METRICS_CONFIG],
+    },
     { provide: Metrics, useExisting: ApiMetrics },
     ApiKeysService,
     ApiKeyGuard,

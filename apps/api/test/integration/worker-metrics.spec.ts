@@ -1,29 +1,16 @@
 import { Logger } from '@nestjs/common';
-import { request } from 'http';
 import { createServer, Socket } from 'net';
 import { DEMO, seedDemo } from '../../src/seed';
 import { WorkerMetrics } from '../../src/metrics';
+import { MetricsServer } from '../../src/metrics-server';
 import { readOutboxStats } from '../../src/outbox-stats';
-import { WorkerMetricsServer } from '../../src/worker-metrics-server';
 import { MAX_ATTEMPTS } from '../../src/webhook-dispatcher';
 import { TestDispatcher, startDispatcher } from './support/dispatcher';
 import { TestApi, startTestApi } from './support/http';
 import { DEMO_KEYS } from './support/keys';
+import { freePort, get } from './support/net';
 import { Receiver, startReceiver } from './support/receiver';
 import { TestDatabase, createTestDatabase } from './support/test-db';
-
-function get(port: number, path: string): Promise<{ status: number; type: string; body: string }> {
-  return new Promise((resolve, reject) => {
-    const req = request({ host: '127.0.0.1', port, path, agent: false }, (res) => {
-      let body = '';
-      res.setEncoding('utf8');
-      res.on('data', (chunk: string) => (body += chunk));
-      res.on('end', () => resolve({ status: res.statusCode ?? 0, type: String(res.headers['content-type']), body }));
-    });
-    req.on('error', reject);
-    req.end();
-  });
-}
 
 function connects(port: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -35,14 +22,6 @@ function connects(port: number): Promise<boolean> {
     socket.once('error', () => resolve(false));
     socket.connect(port, '127.0.0.1');
   });
-}
-
-async function freePort(): Promise<number> {
-  const probe = createServer();
-  await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
-  const port = (probe.address() as { port: number }).port;
-  await new Promise<void>((resolve) => probe.close(() => resolve()));
-  return port;
 }
 
 describe('worker metrics', () => {
@@ -164,7 +143,7 @@ describe('worker metrics', () => {
     const port = await freePort();
     const metrics = new WorkerMetrics();
     metrics.trackOutbox(() => readOutboxStats(db.worker));
-    const server = new WorkerMetricsServer(metrics, { port });
+    const server = new MetricsServer(metrics.registry, { port }, 'WORKER_METRICS_PORT');
     await server.onModuleInit();
     try {
       const ok = await get(port, '/metrics');
@@ -183,7 +162,7 @@ describe('worker metrics', () => {
     const taken = createServer();
     await new Promise<void>((resolve) => taken.listen(0, '0.0.0.0', resolve));
     const port = (taken.address() as { port: number }).port;
-    const server = new WorkerMetricsServer(new WorkerMetrics(), { port });
+    const server = new MetricsServer(new WorkerMetrics().registry, { port }, 'WORKER_METRICS_PORT');
     try {
       await expect(server.onModuleInit()).rejects.toThrow(/WORKER_METRICS_PORT/);
     } finally {

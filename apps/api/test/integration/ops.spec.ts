@@ -1,17 +1,20 @@
 import { Db } from '../../src/db';
 import { OpsController } from '../../src/ops.controller';
 import { DEMO, DEMO_KEYS, seedDemo } from '../../src/seed';
+import { freePort, get } from './support/net';
 import { TestApi, startTestApi } from './support/http';
 import { TestDatabase, createTestDatabase } from './support/test-db';
 
 describe('readiness and metrics', () => {
   let db: TestDatabase;
   let api: TestApi;
+  let metricsPort: number;
 
   beforeEach(async () => {
     db = await createTestDatabase();
     await seedDemo(db.pool);
-    api = await startTestApi(db);
+    metricsPort = await freePort();
+    api = await startTestApi(db, { metricsPort });
   });
 
   afterEach(async () => {
@@ -72,30 +75,37 @@ describe('readiness and metrics', () => {
   it('exposes ingestion, refusal, request and billing metrics', async () => {
     await traffic();
 
-    const res = await api.request('GET', '/metrics');
+    const res = await get(metricsPort, '/metrics');
 
     expect(res.status).toBe(200);
-    expect(res.headers.get('content-type')).toMatch(/^text\/plain/);
-    expect(res.text).toContain('meterflow_events_total{result="accepted"} 1');
-    expect(res.text).toContain('meterflow_events_total{result="rejected"} 1');
-    expect(res.text).toContain('meterflow_events_rejected_total{reason="invalid_customer_id"} 1');
-    expect(res.text).toContain('meterflow_event_batches_refused_total{reason="body_too_large"} 1');
-    expect(res.text).toContain('meterflow_event_batches_refused_total{reason="invalid_request"} 1');
-    expect(res.text).toContain(
+    expect(res.type).toMatch(/^text\/plain/);
+    expect(res.body).toContain('meterflow_events_total{result="accepted"} 1');
+    expect(res.body).toContain('meterflow_events_total{result="rejected"} 1');
+    expect(res.body).toContain('meterflow_events_rejected_total{reason="invalid_customer_id"} 1');
+    expect(res.body).toContain('meterflow_event_batches_refused_total{reason="body_too_large"} 1');
+    expect(res.body).toContain('meterflow_event_batches_refused_total{reason="invalid_request"} 1');
+    expect(res.body).toContain(
       'meterflow_http_request_duration_seconds_count{method="GET",route="/v1/invoices/:id",status_class="4xx"} 1',
     );
-    expect(res.text).toContain('meterflow_billing_run_duration_seconds_count{trigger="api",outcome="ok"} 1');
-    expect(res.text).toMatch(/^meterflow_api_process_/m);
+    expect(res.body).toContain('meterflow_billing_run_duration_seconds_count{trigger="api",outcome="ok"} 1');
+    expect(res.body).toMatch(/^meterflow_api_process_/m);
+  });
+
+  it('does not serve metrics on the API port', async () => {
+    const res = await api.request('GET', '/metrics');
+
+    expect(res.status).toBe(404);
+    expect(res.text).not.toContain('meterflow_');
   });
 
   it('never puts tenant ids or keys in /metrics', async () => {
     await traffic();
 
-    const res = await api.request('GET', '/metrics');
+    const res = await get(metricsPort, '/metrics');
 
     for (const secret of [DEMO.acme, DEMO.globex, ...Object.values(DEMO_KEYS), '/v1/invoices/123']) {
-      expect(res.text).not.toContain(secret);
+      expect(res.body).not.toContain(secret);
     }
-    expect(res.text).not.toContain('DEMO.acme');
+    expect(res.body).not.toContain('DEMO.acme');
   });
 });

@@ -3,6 +3,7 @@ import {
   MONTH_CLOSE_CONFIG,
   WEBHOOK_DELIVERY_CONFIG,
   WEBHOOK_SECRET_KEY,
+  MetricsServerConfig,
   WORKER_METRICS_CONFIG,
   WebhookDeliveryConfig,
   loadDestinationPolicy,
@@ -15,12 +16,12 @@ import { Db } from './db';
 import { EventsService } from './events.service';
 import { InvoiceService } from './invoice.service';
 import { DeliveryMetrics, Metrics, WorkerMetrics } from './metrics';
+import { MetricsServer } from './metrics-server';
 import { MonthCloser } from './month-close';
 import { readOutboxStats } from './outbox-stats';
 import { WEBHOOK_DESTINATION_POLICY } from './webhook-destination';
 import { WebhookDispatcher } from './webhook-dispatcher';
 import { WorkerDb } from './worker-db';
-import { WorkerMetricsServer } from './worker-metrics-server';
 
 /**
  * The worker process, without HTTP: the webhook dispatcher, and the month closer that bills each month once it ended.
@@ -53,7 +54,11 @@ import { WorkerMetricsServer } from './worker-metrics-server';
     },
     { provide: Metrics, useExisting: WorkerMetrics },
     { provide: DeliveryMetrics, useExisting: WorkerMetrics },
-    WorkerMetricsServer,
+    {
+      provide: MetricsServer,
+      useFactory: (m: WorkerMetrics, c: MetricsServerConfig) => new MetricsServer(m.registry, c, 'WORKER_METRICS_PORT'),
+      inject: [WorkerMetrics, WORKER_METRICS_CONFIG],
+    },
     WebhookDispatcher,
     EventsService,
     InvoiceService,

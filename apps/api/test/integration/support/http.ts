@@ -2,7 +2,7 @@ import { INestApplication, Type } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import type { AddressInfo } from 'net';
-import { WEBHOOK_SECRET_KEY } from '../../../src/config';
+import { API_METRICS_CONFIG, WEBHOOK_SECRET_KEY } from '../../../src/config';
 import { WEBHOOK_DESTINATION_POLICY } from '../../../src/webhook-destination';
 import { AppModule } from '../../../src/app.module';
 import { Pool } from 'pg';
@@ -40,11 +40,12 @@ export interface TestApi {
  * Starts the whole API on a random local port against a test database.
  * `logs: true` replaces Nest's testing logger, which drops log and warn lines, with the JSON logger.
  * `webhookDestinations` is the webhook destination policy the API runs under; tests run local receivers, so it allows
- * plain http and local addresses unless a test says otherwise.
+ * plain http and local addresses unless a test says otherwise. `metricsPort` is where the metrics server listens;
+ * by default none runs.
  */
 export async function startTestApi(
   db: TestDatabase,
-  opts: { logs?: boolean; connectAs?: 'roles' | 'owner'; webhookDestinations?: DestinationOptions } = {},
+  opts: { logs?: boolean; connectAs?: 'roles' | 'owner'; webhookDestinations?: DestinationOptions; metricsPort?: number } = {},
 ): Promise<TestApi> {
   // Each API instance gets its own pool, as the application role; the API closes it on shutdown.
   const options = `-c TimeZone=${processTimeZone()}`;
@@ -57,6 +58,8 @@ export async function startTestApi(
   try {
     const builder = Test.createTestingModule({ imports: [AppModule] }).overrideProvider(Db)
       .useFactory({ factory: appDb })
+      .overrideProvider(API_METRICS_CONFIG)
+      .useValue({ port: opts.metricsPort ?? 0 })
       .overrideProvider(WEBHOOK_SECRET_KEY)
       .useValue(TEST_WEBHOOK_KEY)
       .overrideProvider(WEBHOOK_DESTINATION_POLICY)
