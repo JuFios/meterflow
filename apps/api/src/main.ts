@@ -14,4 +14,10 @@ async function bootstrap() {
   await app.listen(port);
   new Logger('main').log(`meterflow api listening on ${port}`);
 }
-bootstrap();
+// A failed start exits at once: a server or pool opened before the failure would otherwise keep a process that serves
+// nothing alive, and the orchestrator would not restart it.
+bootstrap().catch((err: unknown) => {
+  const error = err instanceof Error ? err : new Error(String(err));
+  new JsonLogger().error(`api failed to start: ${error.message}`, error.stack ?? '', 'main');
+  process.exit(1);
+});
