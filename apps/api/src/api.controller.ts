@@ -36,8 +36,8 @@ import { WebhooksService } from './webhooks.service';
 /** The most events one request may carry. */
 export const MAX_BATCH_EVENTS = 1000;
 
-const INVOICE_ID = /^[1-9]\d{0,17}$/;
-const DELIVERY_ID = /^[1-9]\d{0,17}$/;
+// A generated bigint row id in a path (invoice, webhook endpoint, delivery): positive, at most 18 digits.
+const ROW_ID = /^[1-9]\d{0,17}$/;
 const KEYSET_ID = /^\d{1,18}$/;
 const DELIVERY_STATUSES: readonly string[] = ['pending', 'succeeded', 'dead', 'cancelled'];
 // The list has always answered the newest 200 documents; that stays the default page.
@@ -212,14 +212,14 @@ export class ApiController {
 
   @Get('invoices/:id')
   getInvoice(@Req() req: TenantRequest, @Param('id') id: string) {
-    if (!INVOICE_ID.test(id)) throw new NotFoundException();
+    if (!ROW_ID.test(id)) throw new NotFoundException();
     return this.invoices.get(req.tenantId, id);
   }
 
   @Post('invoices/:id/void')
   @HttpCode(200)
   voidInvoice(@Req() req: TenantRequest, @Param('id') id: string) {
-    if (!INVOICE_ID.test(id)) throw new NotFoundException();
+    if (!ROW_ID.test(id)) throw new NotFoundException();
     return this.invoices.void(req.tenantId, id);
   }
 
@@ -240,7 +240,7 @@ export class ApiController {
   @Post('webhooks/:id/rotate-secret')
   @HttpCode(200)
   async rotateWebhookSecret(@Req() req: TenantRequest, @Param('id') id: string) {
-    if (!DELIVERY_ID.test(id)) throw new NotFoundException();
+    if (!ROW_ID.test(id)) throw new NotFoundException();
     const result = await this.webhooks.rotateSecret(req.tenantId, id);
     if (result === null) throw new NotFoundException();
     if (result === 'disabled') throw new ConflictException('endpoint is disabled');
@@ -250,7 +250,7 @@ export class ApiController {
   @Post('webhooks/:id/disable')
   @HttpCode(200)
   async disableWebhook(@Req() req: TenantRequest, @Param('id') id: string) {
-    if (!DELIVERY_ID.test(id)) throw new NotFoundException();
+    if (!ROW_ID.test(id)) throw new NotFoundException();
     const result = await this.webhooks.disableEndpoint(req.tenantId, id);
     if (result === null) throw new NotFoundException();
     return result;
@@ -294,7 +294,7 @@ export class ApiController {
 
   @Get('webhooks/deliveries/:id/attempts')
   async deliveryAttempts(@Req() req: TenantRequest, @Param('id') id: string) {
-    if (!DELIVERY_ID.test(id)) throw new NotFoundException();
+    if (!ROW_ID.test(id)) throw new NotFoundException();
     const attempts = await this.deliveries.attempts(req.tenantId, id);
     if (attempts === null) throw new NotFoundException();
     return attempts;
@@ -303,7 +303,7 @@ export class ApiController {
   @Post('webhooks/deliveries/:id/retry')
   @HttpCode(200)
   async retryDelivery(@Req() req: TenantRequest, @Param('id') id: string) {
-    if (!DELIVERY_ID.test(id)) throw new NotFoundException();
+    if (!ROW_ID.test(id)) throw new NotFoundException();
     const result = await this.deliveries.retry(req.tenantId, id);
     if (result === 'not_found') throw new NotFoundException();
     if (result === 'not_dead') throw new ConflictException('only a dead delivery can be retried');

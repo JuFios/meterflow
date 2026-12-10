@@ -1,0 +1,8 @@
+# Build output and installed packages of the host never enter an image: each image installs and builds its own.
+**/node_modules
+**/dist
+**/.next
+**/.swc
+**/*.tsbuildinfo
+**/.env*
+!**/.env.example
