@@ -40,14 +40,6 @@ export interface RatedInvoice {
   totalCents: bigint;
 }
 
-export interface UsageEvent {
-  idempotencyKey: string;
-  customerId: string;
-  meter: string;
-  quantity: number;
-  occurredAt: string;
-}
-
 export type LineKind = 'base' | 'usage' | 'proration_credit' | 'proration_charge' | 'adjustment';
 
 /** The part of a customer's subscription inside one billing period, already clipped to the period. */
