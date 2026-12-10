@@ -14,6 +14,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           <Link href="/invoices">Invoices</Link>
           <Link href="/webhooks">Webhooks</Link>
           <Link href="/webhooks/deliveries">Deliveries</Link>
+          <Link href="/api-keys">API keys</Link>
           <KeyBar />
         </nav>
         <main style={{ maxWidth: 820, margin: '0 auto', padding: 16 }}>
