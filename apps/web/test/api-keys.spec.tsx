@@ -79,7 +79,8 @@ describe('API keys list', () => {
   });
 
   it('shows the loading state', () => {
-    mockApi({ 'GET /v1/api-keys': { body: [] } });
+    // An answer that never comes: a canned one would arrive after the test, outside act().
+    global.fetch = jest.fn(() => new Promise<Response>(() => undefined)) as typeof fetch;
     render(<ApiKeysPage />);
     expect(screen.getByText('Loading…')).toBeTruthy();
   });

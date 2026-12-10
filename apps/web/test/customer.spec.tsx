@@ -63,7 +63,7 @@ describe('customer page', () => {
     render(<CustomerPage />);
     await screen.findByText('1500.25');
     fireEvent.click(screen.getByRole('button', { name: '‹ Previous' }));
-    expect(await screen.findByText('2026-10')).toBeTruthy();
+    expect(screen.getByText('2026-10')).toBeTruthy();
     await screen.findAllByText('No usage in this month.');
     expect(screen.queryByRole('combobox', { name: 'Meter' })).toBeNull();
     const paths = calls.map((c) => `${c.method} ${c.path}`);
