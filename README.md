@@ -3,7 +3,7 @@
 A multi-tenant usage-based billing platform. Tenants send usage events through an API; MeterFlow
 rates them against plans, generates monthly invoices and notifies tenants through signed webhooks.
 
-Contents: [Layout](#layout) · [Run](#run) · [API](#api) · [Performance](#performance) (EXPLAIN before/after, load test) · [Observability](#observability) · [Decisions](#decisions) (3.3.1–3.3.7, frontend, data access) · [Guarantees](#guarantees) · [Flow](#flow) · [Rounding policy](#rounding-policy) · [Time policy](#time-policy) · [Found issues](#found-issues) · [Minor fixes](#minor-fixes) · [Changed tests](#changed-tests) · [Not done / would do differently](#not-done--would-do-differently) · [Checks](#checks)
+Contents: [Layout](#layout) · [Run](#run) · [API](#api) · [Performance](#performance) (EXPLAIN before/after, load test) · [Observability](#observability) · [Decisions](#decisions) (3.3.1–3.3.7, frontend, data access) · [Guarantees](#guarantees) · [Flow](#flow) · [Rounding policy](#rounding-policy) · [Time policy](#time-policy) · [Found issues](#found-issues) · [Minor fixes](#minor-fixes) · [Changed tests](#changed-tests) · [Dependencies](#dependencies) · [Not done / would do differently](#not-done--would-do-differently) · [Checks](#checks)
 
 ## Layout
 
@@ -678,6 +678,32 @@ Tests of the starter code that were changed, and why:
 - `apps/api/test/events.spec.ts` – "is idempotent under concurrent submissions of the same key" moved, under the same name, to `apps/api/test/integration/ingestion-idempotency.spec.ts`, where it runs concurrent requests against Postgres instead of sequential calls against a mock (found issue 13).
 - `apps/api/test/events.spec.ts` – "rejects events with a non-positive quantity" asserts the event's own result (`rejected`, `invalid_quantity`) and that nothing reaches the database, instead of a thrown `BadRequestException`: a batch no longer fails as a whole for one bad event (found issue 15).
 
+## Dependencies
+
+`npm audit --omit=dev` on the starter's dependencies reported 1 critical, 4 high and 4 moderate packages. Each advisory was checked against how this code uses the package; the ones a request could reach are fixed, the rest are listed below with the reason they do not apply.
+
+**Fixed**
+
+- **body-parser 1.20.4 – an anonymous request stopped the API** (GHSA-27r3-jxmh-p828, CVE-2026-111181). `@nestjs/platform-express` 10.4.22 pins body-parser to exactly 1.20.4. For a body sent with `content-encoding: gzip` it left the gunzip stream piped to the request after reading the body; bytes after the first gzip member then raised an error nothing handled, and the process exited just after sending the response. Bodies are read before routing, guards and the API key check, so every route was exposed (`/v1/events` with its 1 MB limit, the others with 100 kB). Reproduce: `POST /v1/events` with `content-type: application/json`, `content-encoding: gzip` and the body `gzip('{"events":[]}')`, one zero byte and 100,000 bytes of `X`: the client gets 401, then the API exits with `Z_DATA_ERROR`. `apps/api/test/integration/compressed-body.spec.ts` sends this to `/v1/events` and a 90 kB variant to `/v1/customers`; both failed on 1.20.4 with "incorrect header check" (commit `test(api): reproduce the API crash on a gzip body with trailing junk`). Fix: `overrides` in the root `package.json` moves every copy to 1.20.9, which also fixes GHSA-v422-hmwv-36x6. The `api` service in `docker-compose.yml` now restarts like the workers, so a process that dies for another reason does not leave the API down. Alternatives considered: refusing compressed bodies (`inflate: false`) – closes this path but breaks clients that gzip large event batches, and leaves the other fixes of 1.20.5–1.20.9 out; catching the stream's error in our own middleware – patches a library internal that the release already fixes; upgrading to NestJS 11 with body-parser 2 – a major upgrade for one fix.
+- **next 14.2.15 → 14.2.35**, the last 14.x release: denial of service through Server Components and Server Actions requests (GHSA-mwv6-3258-q52c, GHSA-5j59-xgg2-r9c4, GHSA-7m27-7ghc-44w9), the middleware bypass through `x-middleware-subrequest` that would have served pages without the Content-Security-Policy (GHSA-f82v-jwr5-mffw), SSRF through middleware redirects (GHSA-4342-x723-ch2f), cache poisoning (GHSA-qpjv-v59x-3qc4) and the dev server's origin check (GHSA-3h52-269p-cp9r).
+- **Image optimizer turned off** (`images: { unoptimized: true }` in `apps/web/next.config.js`). The dashboard renders no `next/image`, yet `/_next/image` fetched and decoded whatever image a request pointed it at. It now answers 404 with the not-found page (Next serves this route before the middleware runs, so that page has no Content-Security-Policy; it shows no input and has no actions), which takes the optimizer advisories out of reach: remote code execution through AVIF and SVG files (GHSA-2xp9-vwfh-vxw4, GHSA-2464-fhr4-w9xw), denial of service (GHSA-h64f-5h5j-jqjh, GHSA-9g9p-9gw9-jx7f), unbounded disk cache (GHSA-3x4c-7xq6-9pq8), and the cache key confusion and content injection fixed in 14.2.35 anyway (GHSA-g5qg-72qw-gw5v, GHSA-xv57-4mr9-wg8v).
+
+**Still reported, not reachable here.** Next 14 is past its end of life and these are fixed only in Next 15.5/16 and Nest 11/12, majors left for later (see Not done).
+
+| Package | Advisories | Why it does not apply |
+|---|---|---|
+| next | Server Function / Server Action deserialization and payload DoS, action ID disclosure, SSRF through actions (GHSA-h25m-26qc-wcjf, GHSA-q4gf-8mx6-v5v3, GHSA-8h8q-6873-q5fj, GHSA-m99w-x7hq-7vfj, GHSA-p3m5-59mp-jv5r, GHSA-4c39-4ccg-62r3, GHSA-955p-x3mx-jcvp, GHSA-89xv-2m56-2m9x) | The dashboard has no `'use server'` function, so its server action manifest is empty and Next answers a request with a `Next-Action` header with the not-found page before it decodes the body (checked against the running container). |
+| next | Image optimizer (listed under Fixed) | `/_next/image` answers 404. |
+| next | XSS through malformed CSP nonces (GHSA-ffhc-5mcf-pf4q), RSC and redirect cache poisoning (GHSA-wfc6-r584-vfw7, GHSA-vfv6-92ff-j949, GHSA-3g8h-86w9-wvmq) | Each needs a shared cache in front of the dashboard; there is none. The middleware also replaces any inbound `content-security-policy` request header with its own, and it never redirects. |
+| next | Cross-client response injection (GHSA-pc58-hwjq-p385), response cache confusion (GHSA-68g3-v927-f742, GHSA-4633-3j49-mh5q) | The Next server makes no `fetch` and has no route handlers: every API call is made by the browser. |
+| next | SSRF and request smuggling through rewrites and WebSocket upgrades (GHSA-p9j2-gv94-2wf4, GHSA-ggv3-7p47-pfv8, GHSA-c4j6-fc7j-m34r) | No `rewrites` or `redirects` in `next.config.js`; nothing is proxied. |
+| next | Middleware bypass with i18n (GHSA-36qx-fr4f-26g5), XSS in `beforeInteractive` scripts (GHSA-gx5p-jg67-6x7h), RCE on Windows hosts (GHSA-p293-qw3h-jr36) | App Router without i18n; no `next/script`; the image runs Linux. |
+| postcss (through next) | GHSA-qx2v-qp2m-jg93, GHSA-6g55-p6wh-862q, GHSA-fxqj-rqcc-2cmp, GHSA-r28c-9q8g-f849 | Runs only at build time, on the repository's own CSS. |
+| multer (through @nestjs/platform-express) | Nine DoS and limit bypass advisories, GHSA-xf7r-hgr6-v32p and others | Multer runs only behind a file interceptor; the API has no upload route. |
+| @nestjs/core | SSE event injection (GHSA-36xv-jgw5-4q75) | The API has no `@Sse()` route. |
+| file-type (through @nestjs/common) | GHSA-5v7r-6r5c-r473, GHSA-j47w-4g3g-c36v | Used only by `FileTypeValidator`; the API validates no files. |
+| qs 6.14.3 (through express) | `stringify` crashes (GHSA-q8mj-m7cp-5q26, GHSA-6pq8-jhm2-2vcw, GHSA-4mjr-xmp4-gh2g), `comma` array limit bypass (GHSA-x5fp-wj9c-mxmx) | The API never calls `qs.stringify`, and Express parses query strings without the `comma` option. body-parser's own copy is 6.16.3. |
+
 ## Not done / would do differently
 
 Collected from the limits of the decisions above.
@@ -694,6 +720,7 @@ Collected from the limits of the decisions above.
 - Months before a tenant's first close, and billing a voided month again, are started by hand (3.3.4).
 - Rate limits are per API instance (3.3.1).
 - Dashboard: no user accounts or sessions, no end-to-end browser tests, no live updates, no paging of customers (3.3.9).
+- Major upgrades to Next 15.5 or 16 (needs React 19) and NestJS 11: `npm audit` keeps reporting advisories fixed only there, none of them reachable in this code (see Dependencies). Next 14 gets no more fixes, so the dashboard should move before it uses Server Actions, the image optimizer or a shared cache. The `body-parser` override in the root `package.json` goes with the NestJS upgrade, which brings body-parser 2.
 
 **Would do differently**
 - Design the schema for its final shape from the start – daily aggregates, deliveries per endpoint with leases, document kinds – instead of reshaping the starter's tables migration by migration; many of the 28 migrations change earlier ones.
