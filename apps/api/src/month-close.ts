@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Inject, Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
 import { MONTH_CLOSE_CONFIG, MonthCloseConfig } from './config';
 import { Db } from './db';
 import { InvoiceService } from './invoice.service';
@@ -41,7 +41,7 @@ export interface CloseResult {
  * decision, as do months before the tenant's first close.
  */
 @Injectable()
-export class MonthCloser implements OnModuleInit, OnModuleDestroy {
+export class MonthCloser implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(MonthCloser.name);
   private timer: NodeJS.Timeout | undefined;
   private running: Promise<unknown> | undefined;
@@ -54,7 +54,8 @@ export class MonthCloser implements OnModuleInit, OnModuleDestroy {
     @Inject(MONTH_CLOSE_CONFIG) private readonly config: MonthCloseConfig,
   ) {}
 
-  onModuleInit(): void {
+  /** Starts closing months once every module has initialised, so a worker whose start fails bills nothing. */
+  onApplicationBootstrap(): void {
     const tick = (): void => {
       this.running = this.tick()
         .catch((e: Error) => this.logger.error(`month close failed: ${e.message}`))

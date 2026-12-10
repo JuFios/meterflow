@@ -210,7 +210,7 @@ The API and the worker write one JSON object per line: `time`, `level`, `context
 
 ### Worker metrics
 
-The worker serves `GET /metrics` with the same server as the API, on `WORKER_METRICS_PORT` (default 9464; 0 turns the server off; any other path answers 404). Compose does not publish the port, because the two replicas would collide on it: a scraper on the compose network reaches each replica. Like the API's, it is meant for the internal network only. A port that cannot be bound stops the worker at start.
+The worker serves `GET /metrics` with the same server as the API, on `WORKER_METRICS_PORT` (default 9464; 0 turns the server off; any other path answers 404). Compose does not publish the port, because the two replicas would collide on it: a scraper on the compose network reaches each replica. Like the API's, it is meant for the internal network only. A port that cannot be bound stops the worker at start, before it sends a webhook or closes a month: both start only once every part of the worker is up.
 
 | Metric | Labels | Meaning |
 | --- | --- | --- |
