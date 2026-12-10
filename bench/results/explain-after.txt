@@ -442,3 +442,19 @@ ROLLBACK
  Execution Time: 0.276 ms
 (15 rows)
 
+== Q8 daily usage of one customer for a month (GET usage/daily, the dashboard chart)
+                                                                                                    QUERY PLAN                                                                                                    
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort (actual time=0.170..0.172 rows=30 loops=1)
+   Sort Key: (to_char((day)::timestamp with time zone, 'YYYY-MM-DD'::text)), meter
+   Sort Method: quicksort  Memory: 26kB
+   Buffers: shared hit=8
+   ->  Index Scan using usage_daily_pkey on usage_daily (actual time=0.120..0.141 rows=30 loops=1)
+         Index Cond: ((tenant_id = '00000000-0000-4000-8000-00000000a000'::uuid) AND (customer_id = '8a99b953-b4a6-859c-a1e0-7f9186acecad'::uuid) AND (day >= '2026-11-01'::date) AND (day < '2026-12-01'::date))
+         Buffers: shared hit=5
+ Planning:
+   Buffers: shared hit=144
+ Planning Time: 0.658 ms
+ Execution Time: 0.193 ms
+(11 rows)
+
