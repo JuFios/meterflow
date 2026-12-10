@@ -13,6 +13,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           <Link href="/">Customers</Link>
           <Link href="/invoices">Invoices</Link>
           <Link href="/webhooks">Webhooks</Link>
+          <Link href="/webhooks/deliveries">Deliveries</Link>
           <KeyBar />
         </nav>
         <main style={{ maxWidth: 820, margin: '0 auto', padding: 16 }}>
