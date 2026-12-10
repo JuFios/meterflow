@@ -1,4 +1,4 @@
-import { formatCents, formatDay, formatUtc } from '../app/lib/format';
+import { compareDecimals, formatCents, formatDay, formatUtc } from '../app/lib/format';
 
 describe('formatCents', () => {
   it('formats amounts beyond 2^53 exactly', () => {
@@ -31,5 +31,15 @@ describe('formatUtc', () => {
 describe('formatDay', () => {
   it('shows the UTC calendar day', () => {
     expect(formatDay('2026-11-30T23:00:00-02:00')).toBe('2026-12-01');
+  });
+});
+
+describe('compareDecimals', () => {
+  it('orders decimal strings exactly, also where doubles cannot tell them apart', () => {
+    expect(compareDecimals('99999999999999.000002', '99999999999999.000001')).toBe(1);
+    expect(compareDecimals('99999999999999.000001', '99999999999999.000002')).toBe(-1);
+    expect(compareDecimals('2.5', '2.50')).toBe(0);
+    expect(compareDecimals('10', '9.999999')).toBe(1);
+    expect(compareDecimals('-1', '0.5')).toBe(-1);
   });
 });

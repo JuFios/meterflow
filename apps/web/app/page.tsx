@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useState } from 'react';
 import { api, ApiError } from './api';
 import { ErrorText, ResourceView } from './lib/states';
@@ -23,7 +24,7 @@ export default function CustomersPage() {
           <ul>
             {list.map((c) => (
               <li key={c.id} style={{ overflowWrap: 'anywhere' }}>
-                {c.name}
+                <Link href={`/customers/${encodeURIComponent(c.id)}`}>{c.name}</Link>
               </li>
             ))}
           </ul>

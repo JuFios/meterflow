@@ -24,3 +24,15 @@ export function formatUtc(iso: string): string {
   const d = new Date(iso);
   return `${formatDay(iso)} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`;
 }
+
+const DECIMAL = /^(-?)(\d+)(?:\.(\d+))?$/;
+
+/** Compares two decimal strings exactly (-1, 0 or 1), without going through binary floats. */
+export function compareDecimals(a: string, b: string): number {
+  const [x, y] = [DECIMAL.exec(a), DECIMAL.exec(b)];
+  if (!x || !y) throw new Error(`Not a decimal: "${x ? b : a}"`);
+  const scale = Math.max((x[3] ?? '').length, (y[3] ?? '').length);
+  const scaled = (m: RegExpExecArray) => BigInt(`${m[1]}${m[2]}${(m[3] ?? '').padEnd(scale, '0')}`);
+  const [p, q] = [scaled(x), scaled(y)];
+  return p === q ? 0 : p > q ? 1 : -1;
+}

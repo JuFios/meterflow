@@ -20,6 +20,13 @@ describe('customers page', () => {
     expect(container.querySelector('img')).toBeNull();
   });
 
+  it('links the name to the customer page', async () => {
+    mockApi({ 'GET /v1/customers': { body: [{ id: 'c1', name: 'Acme' }] } });
+    render(<CustomersPage />);
+    const link = await screen.findByRole('link', { name: 'Acme' });
+    expect(link.getAttribute('href')).toBe('/customers/c1');
+  });
+
   it('shows loading, then the empty state', async () => {
     mockApi({ 'GET /v1/customers': { body: [] } });
     render(<CustomersPage />);
