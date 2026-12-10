@@ -36,6 +36,8 @@ services:
     # is never exposed on the host's network interfaces. The API runs one replica, so unlike the worker's the port
     # does not collide.
     ports: ["3001:3001", "127.0.0.1:9465:9465"]
+    # A process that dies on an error it did not handle comes back on its own instead of leaving the API down.
+    restart: unless-stopped
   # Sends webhooks. Two replicas compete for the same deliveries; leases keep each one sent by one of them at a time.
   worker:
     image: meterflow-api:local
