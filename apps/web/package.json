@@ -6,7 +6,7 @@
     "dev": "next dev -p 3000",
     "build": "next build",
     "start": "next start -p 3000",
-    "lint": "next lint --dir app --dir test",
+    "lint": "next lint --dir app --dir test --file middleware.ts",
     "test": "jest"
   },
   "dependencies": { "next": "14.2.15", "react": "^18.3.1", "react-dom": "^18.3.1" },

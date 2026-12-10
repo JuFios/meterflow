@@ -4,6 +4,8 @@ import { KeyBar } from './lib/key-bar';
 import { KeyScope } from './lib/key-scope';
 
 export const metadata = { title: 'MeterFlow' };
+// Every page is rendered per request, so each response carries a new script nonce (see middleware.ts).
+export const dynamic = 'force-dynamic';
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
