@@ -68,7 +68,7 @@ export async function startDispatcher(
     async makeRetriesDue() {
       await db.pool.query("UPDATE webhook_deliveries SET next_attempt_at = now() WHERE status = 'pending'");
     },
-    startLoop: () => dispatcher.onModuleInit(),
+    startLoop: () => dispatcher.onApplicationBootstrap(),
     stopLoop: () => dispatcher.onModuleDestroy(),
     async close() {
       await dispatcher.onModuleDestroy();

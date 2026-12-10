@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Inject, Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
 import { signWebhook } from '@meterflow/billing-core';
 import { WEBHOOK_DELIVERY_CONFIG, WEBHOOK_SECRET_KEY, WebhookDeliveryConfig } from './config';
 import { DeliveryMetrics } from './metrics';
@@ -147,7 +147,7 @@ type Outcome = { ok: true; httpStatus: number } | { ok: false; code: FailureCode
  * dispatchers, so a tenant's dead receivers cannot take every slot.
  */
 @Injectable()
-export class WebhookDispatcher implements OnModuleInit, OnModuleDestroy {
+export class WebhookDispatcher implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(WebhookDispatcher.name);
   /** The next look for due deliveries when no attempt finishes first. */
   private timer?: NodeJS.Timeout;
@@ -166,8 +166,11 @@ export class WebhookDispatcher implements OnModuleInit, OnModuleDestroy {
     private readonly metrics: DeliveryMetrics,
   ) {}
 
-  /** Starts sending: the first claim comes after `pollIntervalMs`, then `fill` keeps the slots busy. */
-  onModuleInit(): void {
+  /**
+   * Starts sending: the first claim comes after `pollIntervalMs`, then `fill` keeps the slots busy. Nest runs this
+   * hook only once every module has initialised, so a worker whose start fails (its metrics port taken) sends nothing.
+   */
+  onApplicationBootstrap(): void {
     this.logger.log('webhook dispatcher started');
     this.wait();
   }

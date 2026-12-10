@@ -378,7 +378,7 @@ describe('month close', () => {
     const { closer } = stack();
     Object.assign(closer, { config: { startDelayMs: 10, intervalMs: 3_600_000, delayMinutes: 0 } });
 
-    closer.onModuleInit();
+    closer.onApplicationBootstrap();
     try {
       const deadline = Date.now() + 10_000;
       while ((await closeRows(month)).length < 2 && Date.now() < deadline) {

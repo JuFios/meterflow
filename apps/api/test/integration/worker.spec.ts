@@ -1,4 +1,6 @@
 import { TestingModule, Test } from '@nestjs/testing';
+import { createServer } from 'http';
+import type { AddressInfo } from 'net';
 import { MODULE_METADATA } from '@nestjs/common/constants';
 import { forwardRef } from '@nestjs/common';
 import { AppModule } from '../../src/app.module';
@@ -74,7 +76,13 @@ describe('webhook worker', () => {
     ]);
   }
 
-  async function startWorker(): Promise<TestingModule> {
+  interface WorkerOptions {
+    metricsPort?: number;
+    monthClose?: { startDelayMs: number; intervalMs: number; delayMinutes: number };
+  }
+
+  /** The worker module on the test database, compiled but not started. */
+  async function compileWorker(options: WorkerOptions = {}): Promise<TestingModule> {
     const worker = await Test.createTestingModule({ imports: [WorkerModule] })
       .overrideProvider(WorkerDb)
       .useValue(
@@ -97,7 +105,7 @@ describe('webhook worker', () => {
         ),
       )
       .overrideProvider(MONTH_CLOSE_CONFIG)
-      .useValue({ startDelayMs: 3_600_000, intervalMs: 3_600_000, delayMinutes: 60 })
+      .useValue(options.monthClose ?? { startDelayMs: 3_600_000, intervalMs: 3_600_000, delayMinutes: 60 })
       .overrideProvider(WEBHOOK_SECRET_KEY)
       .useValue(TEST_WEBHOOK_KEY)
       .overrideProvider(WEBHOOK_DELIVERY_CONFIG)
@@ -105,9 +113,14 @@ describe('webhook worker', () => {
       .overrideProvider(WEBHOOK_DESTINATION_POLICY)
       .useValue({ allowHttp: true, allowPrivateAddresses: true })
       .overrideProvider(WORKER_METRICS_CONFIG)
-      .useValue({ port: 0 })
+      .useValue({ port: options.metricsPort ?? 0 })
       .compile();
     workers.push(worker);
+    return worker;
+  }
+
+  async function startWorker(): Promise<TestingModule> {
+    const worker = await compileWorker();
     await worker.init();
     return worker;
   }
@@ -184,6 +197,38 @@ describe('webhook worker', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0].status).toBe('succeeded');
     expect(rows[0].lease_token).toBeNull();
+  });
+
+  it('a worker that fails to start sends nothing and closes no month', async () => {
+    const hook = await receiver();
+    await queueMessage(hook.url);
+    const cleanups: (() => Promise<void>)[] = [];
+    // The metrics port is taken, so the start fails after the other providers were set up.
+    const taken = createServer();
+    await new Promise<void>((resolve) => taken.listen(0, '0.0.0.0', resolve));
+    try {
+      const worker = await compileWorker({
+        metricsPort: (taken.address() as AddressInfo).port,
+        monthClose: { startDelayMs: 10, intervalMs: 3_600_000, delayMinutes: 0 },
+      });
+      // Nest's close() rethrows a failed start without closing anything, so the pools are closed here; registered
+      // before the assertion, so a start that fails for another reason still cleans up.
+      workers.splice(workers.indexOf(worker), 1);
+      cleanups.push(() => worker.get(WorkerDb).close(), () => worker.get(Db).close());
+      await expect(worker.init()).rejects.toThrow(/WORKER_METRICS_PORT/);
+
+      // Several dispatch intervals (100 ms here) and well past the month close's start delay.
+      await sleep(1000);
+
+      expect(hook.received).toHaveLength(0);
+      const { rows } = await deliveries();
+      expect(rows).toEqual([expect.objectContaining({ status: 'pending', attempts: 0 })]);
+      const closes = await db.pool.query('SELECT 1 FROM billing_closes');
+      expect(closes.rows).toHaveLength(0);
+    } finally {
+      await new Promise((resolve) => taken.close(resolve));
+      for (const cleanup of cleanups.splice(0)) await cleanup();
+    }
   });
 
   it('the worker refuses to start as a role that bypasses row-level security', async () => {

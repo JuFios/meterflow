@@ -52,7 +52,7 @@ describe('WebhookDispatcher scheduling', () => {
   });
 
   it('never runs a claim while the previous one is still running', async () => {
-    dispatcher.onModuleInit();
+    dispatcher.onApplicationBootstrap();
 
     await jest.advanceTimersByTimeAsync(100);
     expect(claims.map((c) => c.limit)).toEqual([3]);
@@ -66,7 +66,7 @@ describe('WebhookDispatcher scheduling', () => {
   });
 
   it('refills a slot as soon as its attempt finishes after a claim that filled every slot', async () => {
-    dispatcher.onModuleInit();
+    dispatcher.onApplicationBootstrap();
     await jest.advanceTimersByTimeAsync(100);
     claims[0].resolve(deliveries(1, 2, 3));
     await jest.advanceTimersByTimeAsync(0);
@@ -86,7 +86,7 @@ describe('WebhookDispatcher scheduling', () => {
   });
 
   it('after a claim that found fewer due deliveries than free slots, looks again after the interval', async () => {
-    dispatcher.onModuleInit();
+    dispatcher.onApplicationBootstrap();
     await jest.advanceTimersByTimeAsync(100);
     claims[0].resolve(deliveries(1));
     await jest.advanceTimersByTimeAsync(99);
@@ -97,7 +97,7 @@ describe('WebhookDispatcher scheduling', () => {
   });
 
   it('claims again when an attempt finishes, also after a claim that found fewer than it had slots for', async () => {
-    dispatcher.onModuleInit();
+    dispatcher.onApplicationBootstrap();
     await jest.advanceTimersByTimeAsync(100);
     claims[0].resolve(deliveries(1));
     await jest.advanceTimersByTimeAsync(10);
@@ -116,7 +116,7 @@ describe('WebhookDispatcher scheduling', () => {
   });
 
   it('claims again for a slot that freed while a claim was running', async () => {
-    dispatcher.onModuleInit();
+    dispatcher.onApplicationBootstrap();
     await jest.advanceTimersByTimeAsync(100);
     claims[0].resolve(deliveries(1, 2, 3));
     await jest.advanceTimersByTimeAsync(0);
@@ -135,7 +135,7 @@ describe('WebhookDispatcher scheduling', () => {
   });
 
   it('when stopped, waits for the running claim and its attempts and claims nothing more', async () => {
-    dispatcher.onModuleInit();
+    dispatcher.onApplicationBootstrap();
     await jest.advanceTimersByTimeAsync(100);
     expect(claims).toHaveLength(1);
 

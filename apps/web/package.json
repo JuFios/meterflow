@@ -9,13 +9,13 @@
     "lint": "next lint --dir app --dir test --file middleware.ts",
     "test": "jest"
   },
-  "dependencies": { "next": "14.2.15", "react": "^18.3.1", "react-dom": "^18.3.1" },
+  "dependencies": { "next": "14.2.35", "react": "^18.3.1", "react-dom": "^18.3.1" },
   "devDependencies": {
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
     "@types/react": "^18.3.3",
     "@types/react-dom": "^18.3.0",
-    "eslint-config-next": "14.2.15",
+    "eslint-config-next": "14.2.35",
     "jest-environment-jsdom": "^29.7.0"
   }
 }

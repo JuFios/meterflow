@@ -5,6 +5,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
 import { configureHttp } from './http-setup';
 import { JsonLogger } from './json-logger';
+import { exitOnFailedStart } from './start-failure';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, { logger: new JsonLogger() });
@@ -14,10 +15,4 @@ async function bootstrap() {
   await app.listen(port);
   new Logger('main').log(`meterflow api listening on ${port}`);
 }
-// A failed start exits at once: a server or pool opened before the failure would otherwise keep a process that serves
-// nothing alive, and the orchestrator would not restart it.
-bootstrap().catch((err: unknown) => {
-  const error = err instanceof Error ? err : new Error(String(err));
-  new JsonLogger().error(`api failed to start: ${error.message}`, error.stack ?? '', 'main');
-  process.exit(1);
-});
+bootstrap().catch(exitOnFailedStart('api'));
