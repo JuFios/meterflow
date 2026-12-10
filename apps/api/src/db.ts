@@ -1,5 +1,6 @@
 import { OnApplicationShutdown } from '@nestjs/common';
 import { Pool, PoolClient } from 'pg';
+import { isUuid } from './text';
 
 /** What code running inside a tenant transaction may do: run statements, nothing else. */
 export type Queryable = Pick<PoolClient, 'query'>;
@@ -27,8 +28,6 @@ export async function checkOut(pool: Pool): Promise<{ client: PoolClient; releas
   };
 }
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 /**
  * Runs `fn` in one transaction whose row-level security scope is `tenantId`.
  * The setting is transaction-local (`set_config(..., true)`), so it ends with COMMIT or ROLLBACK and never
@@ -48,7 +47,7 @@ export async function inTenantTransaction<T>(
   fn: (q: Queryable) => Promise<T>,
   opts: { readOnlySnapshot?: boolean } = {},
 ): Promise<T> {
-  if (typeof tenantId !== 'string' || !UUID.test(tenantId)) throw new Error('tenant id must be a UUID');
+  if (!isUuid(tenantId)) throw new Error('tenant id must be a UUID');
   const { client, release } = await checkOut(pool);
   let broken: Error | undefined;
   try {

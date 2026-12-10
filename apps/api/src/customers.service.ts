@@ -1,8 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { Db } from './db';
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+import { isUuid } from './text';
 
 @Injectable()
 export class CustomersService {
@@ -19,7 +18,7 @@ export class CustomersService {
 
   async get(tenantId: string, id: string): Promise<{ id: string; name: string }> {
     // Another tenant's customer is reported exactly like a missing one, so its existence does not leak.
-    if (typeof id !== 'string' || !UUID.test(id)) throw new NotFoundException();
+    if (!isUuid(id)) throw new NotFoundException();
     const { rows } = await this.db.withTenant(tenantId, (q) =>
       q.query<{ id: string; name: string }>(`SELECT id, name FROM customers WHERE tenant_id = $1 AND id = $2`, [
         tenantId,

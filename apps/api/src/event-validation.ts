@@ -1,4 +1,5 @@
 import { isInstant } from './instant';
+import { isUuid } from './text';
 
 export type EventStatus = 'accepted' | 'duplicate' | 'conflict' | 'rejected';
 
@@ -46,8 +47,6 @@ const QUANTITY_PATTERN = /^\d{1,14}(\.\d{1,6})?$/;
 // A JSON number arrives as a double, which keeps any decimal of up to 15 significant digits exactly;
 // a longer one may already have been changed (99999999999999.99 arrives as 99999999999999.98).
 const MAX_SIGNIFICANT_DIGITS = 15;
-
-const STRICT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // The quantity as exact decimal text, or null. A decimal string is taken as written (the exact form); a JSON number only
 // if its text has at most 15 significant digits, because JSON parsing has already turned it into a double.
@@ -106,7 +105,7 @@ export function validateEvent(raw: unknown): { ok: true; event: ValidEvent } | I
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return invalid('invalid_event');
   const e = raw as Record<string, unknown>;
   if (!isValidIdempotencyKey(e.idempotencyKey)) return invalid('invalid_idempotency_key');
-  if (typeof e.customerId !== 'string' || !STRICT_UUID.test(e.customerId)) return invalid('invalid_customer_id');
+  if (!isUuid(e.customerId)) return invalid('invalid_customer_id');
   if (!isBoundedText(e.meter, 64)) return invalid('invalid_meter');
   const quantity = quantityText(e.quantity);
   if (quantity === null) return invalid('invalid_quantity');
