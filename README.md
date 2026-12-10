@@ -3,7 +3,27 @@
 A multi-tenant usage-based billing platform. Tenants send usage events through an API; MeterFlow
 rates them against plans, generates monthly invoices and notifies tenants through signed webhooks.
 
-Contents: [Layout](#layout) · [Run](#run) · [API](#api) · [Performance](#performance) (EXPLAIN before/after, load test) · [Observability](#observability) · [Decisions](#decisions) (3.3.1–3.3.7, frontend, data access) · [Guarantees](#guarantees) · [Flow](#flow) · [Rounding policy](#rounding-policy) · [Time policy](#time-policy) · [Found issues](#found-issues) · [Minor fixes](#minor-fixes) · [Changed tests](#changed-tests) · [Dependencies](#dependencies) · [Not done / would do differently](#not-done--would-do-differently) · [Checks](#checks)
+Contents: [At a glance](#at-a-glance) · [Layout](#layout) · [Run](#run) ([Try it](#try-it), [Database migrations](#database-migrations)) · [API](#api) · [Performance](#performance) (EXPLAIN before/after, load test) · [Observability](#observability) · [Decisions](#decisions) (3.3.1–3.3.7, frontend, data access) · [Guarantees](#guarantees) · [Flow](#flow) · [Rounding policy](#rounding-policy) · [Time policy](#time-policy) · [Found issues](#found-issues) · [Minor fixes](#minor-fixes) · [Changed tests](#changed-tests) · [Dependencies](#dependencies) · [Not done / would do differently](#not-done--would-do-differently) · [Checks](#checks)
+
+## At a glance
+
+What was built on top of the starter:
+
+- **Ingestion** (3.3.1): every event counts once per tenant and idempotency key, whatever the retries and the number of API instances (a unique constraint); a batch is answered event by event and its accepted events are stored in one transaction; whole days of usage are read from daily aggregates kept by a trigger.
+- **Rating and periods** (3.3.2, 3.3.3): exact decimals on `BigInt`, whole cents per invoice line rounded half away from zero; UTC calendar months, half-open `[start, end)`, prorated by days.
+- **Invoices** (3.3.4): at most one invoice per customer and month that is not void, for any number of parallel runs; draft → issued → void enforced by triggers; late usage billed on adjustment documents; a reconciliation re-rates a month from the raw events; from a tenant's first close on, the worker closes each month on its own.
+- **Tenants and secrets** (3.3.5): tenant filters in code and row-level security in the database, each enough on its own; API keys stored as hashes; webhook secrets encrypted; no keys in request logs.
+- **Webhooks** (3.3.6): messages written in the document's transaction, one delivery per endpoint, deliveries claimed under leases by any number of workers, retries with backoff, timestamped signatures, no internal destinations.
+- **Scale and dashboard** (3.3.7, 3.3.9): measured on 5 million events; a Next.js dashboard for customers, usage, invoices, webhooks and API keys under a Content-Security-Policy.
+
+Key numbers:
+
+- **22 starter defects**, each reproduced by a test that failed before its fix ([Found issues](#found-issues)), plus 5 [minor fixes](#minor-fixes).
+- **Usage of one customer for a month** on 5,000,000 events: 73,110 buffers and 144.7 ms on the starter schema, 8 buffers and 0.10 ms now ([Performance](#performance)).
+- **Ingestion at 10,000 events per second**: the starter accepted 8,814 per second with p95 5,572 ms; now all 10,000 with p95 12.3 ms and p99 32.2 ms ([Load test](#load-test)).
+- **28 versioned SQL migrations** ([Database migrations](#database-migrations)).
+
+Where to look: [Found issues](#found-issues) · [Decisions](#decisions) (each opens with a short record) · [Guarantees](#guarantees) · [Flow](#flow) (transaction boundaries) · [Dependencies](#dependencies) · [Try it](#try-it) (the main path with curl).
 
 ## Layout
 
@@ -35,6 +55,37 @@ Demo API keys with `SEED_DEMO=true` (header `x-api-key`), for local development 
 Dashboard: open http://localhost:3000 and paste a key into the bar at the top; it is kept for that browser tab only.
 
 Configuration: copy `.env.example` to `.env`; `npm start`, `npm run worker`, `npm run migrate` and the tests read it, and variables already set in the environment take precedence. Web: `apps/web/.env.example`.
+
+### Try it
+
+On a fresh compose stack (`docker compose down -v` first if it ran before, so June 2026 is not billed yet), Acme's demo key and its demo customer (on the Starter plan since 2026-01-01) take one month through ingestion, usage and billing; ids in the sample output may differ:
+
+```bash
+KEY=mf_acacacacacac0001_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+CUSTOMER=00000000-0000-4000-8000-00000000a001
+
+# 1. Send two events for June 2026; quantities are decimal strings
+curl -s -X POST localhost:3001/v1/events -H "x-api-key: $KEY" -H 'content-type: application/json' -d '{"events": [
+  {"idempotencyKey": "try-1", "customerId": "'$CUSTOMER'", "meter": "api_calls", "quantity": "150000", "occurredAt": "2026-06-15T12:00:00Z"},
+  {"idempotencyKey": "try-2", "customerId": "'$CUSTOMER'", "meter": "storage_gb", "quantity": "12.5", "occurredAt": "2026-06-30T23:59:59Z"}]}'
+# {"accepted":2,"duplicates":0,"conflicts":0,"rejected":0,"results":[...]}
+
+# 2. Read June's usage, half-open [from, to)
+curl -s "localhost:3001/v1/customers/$CUSTOMER/usage?from=2026-06-01T00:00:00Z&to=2026-07-01T00:00:00Z" -H "x-api-key: $KEY"
+# {"api_calls":"150000","storage_gb":"12.5"}
+
+# 3. Bill June; the month has ended, so its invoice is issued
+curl -s -X POST localhost:3001/v1/invoices/run -H "x-api-key: $KEY" -H 'content-type: application/json' -d '{"month": "2026-06"}'
+# {"month":"2026-06","invoiceIds":[3],"adjustmentIds":[],"results":[{...,"invoiceId":3,"status":"issued"}]}
+
+# 4. Read the invoice
+INVOICE=3   # the id from invoiceIds above
+curl -s localhost:3001/v1/invoices/$INVOICE -H "x-api-key: $KEY"
+# "total_cents":"16429": base fee 4900 + api_calls 11500 (100,000 free, then 50,000 × $0.0023)
+#                        + storage_gb 29 (12.5 × $0.023 = 28.75 cents, rounded half away from zero)
+```
+
+Sending the same commands again answers `duplicate` for both events and `already_issued` for the run: nothing is stored or billed twice.
 
 ### Database migrations
 
