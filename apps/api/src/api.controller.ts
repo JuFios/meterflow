@@ -52,6 +52,27 @@ function isBillableMonth(month: string): boolean {
   return MONTH.test(month) && month >= FIRST_MONTH && month <= LAST_MONTH;
 }
 
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const MAX_DAILY_RANGE_DAYS = 366;
+const MS_PER_DAY = 86_400_000;
+
+/** The time of the UTC midnight that starts the calendar date `text`, or null if `text` is no real date. */
+function dayStart(text: unknown): number | null {
+  if (typeof text !== 'string' || !DAY.test(text)) return null;
+  const [year, month, day] = text.split('-').map(Number);
+  const ms = Date.UTC(year, month - 1, day);
+  const back = new Date(ms);
+  if (back.getUTCFullYear() !== year || back.getUTCMonth() !== month - 1 || back.getUTCDate() !== day) return null;
+  return ms;
+}
+
+function isDayRange(from: unknown, to: unknown): boolean {
+  const start = dayStart(from);
+  const end = dayStart(to);
+  if (start === null || end === null || start >= end) return false;
+  return (end - start) / MS_PER_DAY <= MAX_DAILY_RANGE_DAYS;
+}
+
 @Controller('v1')
 @UseGuards(ApiKeyGuard, TenantRateLimitGuard)
 export class ApiController {
@@ -124,6 +145,20 @@ export class ApiController {
       throw new BadRequestException('from and to must be RFC 3339 instants with an offset, from < to');
     }
     return this.events.usage(req.tenantId, id, from, to);
+  }
+
+  @Get('customers/:id/usage/daily')
+  async dailyUsage(
+    @Req() req: TenantRequest,
+    @Param('id') id: string,
+    @Query('from') from: unknown,
+    @Query('to') to: unknown,
+  ) {
+    await this.customersService.get(req.tenantId, id);
+    if (!isDayRange(from, to)) {
+      throw new BadRequestException('from and to must be dates YYYY-MM-DD, from < to, at most 366 days apart');
+    }
+    return { days: await this.events.dailyUsage(req.tenantId, id, from as string, to as string) };
   }
 
   @Get('plans')

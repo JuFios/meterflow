@@ -176,6 +176,20 @@ const matrix: MatrixRow[] = [
     },
   },
   {
+    name: "GET another tenant's customer daily usage is 404, identical to an unknown one",
+    check: async ({ api, acme }) => {
+      const query = 'from=2026-11-01&to=2026-12-01';
+      const foreign = await api.request('GET', `/v1/customers/${acme.customer}/usage/daily?${query}`, {
+        key: DEMO_KEYS.globex,
+      });
+      const missing = await api.request('GET', `/v1/customers/${randomUUID()}/usage/daily?${query}`, {
+        key: DEMO_KEYS.globex,
+      });
+      expect(foreign.status).toBe(404);
+      expect(foreign.body).toEqual(missing.body);
+    },
+  },
+  {
     name: "GET another tenant's invoice is 404, identical to an unused id",
     check: async ({ api, acme }) => {
       const foreign = await api.request('GET', `/v1/invoices/${acme.invoice}`, {
