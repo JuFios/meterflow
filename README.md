@@ -441,7 +441,7 @@ Defects found in the starter code. Each one has a test that failed on the starte
 | Webhook delivery: receiver failure, when delivery is recorded, signature check, allowed destinations | 6, 18, 19, 20 |
 | Secrets in logs, API responses and the interface | 11, 12 |
 | Query performance on large data | 21 |
-| Displaying untrusted data in the interface | not yet fixed in this branch |
+| Displaying untrusted data in the interface | 22 |
 | Tests that pass whatever the behaviour their name claims | 2, 8, 13 |
 
 ### 1. The end of a billing period was billed in two periods
@@ -611,6 +611,14 @@ Defects found in the starter code. Each one has a test that failed on the starte
 - **Reproduce:** the starter: `npm run bench:explain` on the starter schema (`bench/results/explain-before.txt`, query Q1). Now: `apps/api/test/integration/usage-performance.spec.ts` – "reads only the customer's own events for a range with partial days, however many events other customers have" runs the service's statement under `EXPLAIN (ANALYZE, BUFFERS)` next to 60,000 events of 300 other customers: before the fix it is a sequential scan of `usage_events` touching 862 buffers to return 12 events. The red test alone is commit `test(usage): show partial-day usage reading every event of the tenant`.
 - **Fix:** whole UTC days come from the daily aggregates (task 3.3.1), and migration `0022_usage_events_by_customer.sql` adds the index `(tenant_id, customer_id, occurred_at)` for the partial days. The same range now reads 33 pages (0.35 ms) on the bench data; a whole month reads only aggregates. The index is 282 MB on the bench data; inserting 200,000 events in one statement takes 2.9 s with it instead of 2.7 s.
 - **Alternatives considered:** a covering index with `meter` and `quantity` (index-only scans, but about twice the size, for the at most two days of one customer an edge reads); hourly aggregates (partial hours would still need the raw events and the index); partitioning `usage_events` by month (prunes other months but still scans every customer of the month, and the unique idempotency key would have to include the partition key, see task 3.3.7); an index `(tenant_id, occurred_at)` (serves tenant-wide reports, not one customer).
+
+### 22. A customer name was rendered as HTML
+
+- **What:** the customers page of the dashboard inserted each customer's name with React's `dangerouslySetInnerHTML`, so the name was parsed as markup instead of shown as text. Names are written by the tenant through `POST /v1/customers`, which accepts any string.
+- **Why it is dangerous:** stored cross-site scripting. Anyone who can create a customer – any holder of an API key of the tenant, or a tenant's own system that copies names from its users – can store a name such as `<img src=x onerror="…">`, and its script runs in the dashboard of every person who opens the page, with the API key the dashboard keeps in the browser within reach: it can read the key and call the API as that tenant. Task 3.2 names displaying untrusted data in the interface as a category; the starter makes no written claim about it, which is why this entry names the category.
+- **Reproduce:** `apps/web/test/customers.spec.tsx` – "shows a customer name containing HTML as text" renders the page against a fake API that returns the name `<img src=x onerror="window.__xss=1">Acme`: on the starter page the list item contains an `img` element and the text is not found. The red test alone is commit `test(web): show that customer names are rendered as HTML`, which also adds the dashboard's component tests.
+- **Fix:** the name is rendered as a React text child, which React escapes. The lint rule `react/no-danger` is an error for the whole dashboard, so `dangerouslySetInnerHTML` cannot come back unnoticed.
+- **Alternatives considered:** sanitizing the HTML (for example with DOMPurify) – keeps an HTML surface where the product needs plain text, and a sanitizer bypass becomes a vulnerability; escaping names on the server when they are written – changes stored data and breaks every other consumer of the API, which would then show `&lt;img…`; refusing `<` and `>` in names – rejects legitimate names and does not protect any other tenant-entered field.
 
 ## Minor fixes
 

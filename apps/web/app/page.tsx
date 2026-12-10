@@ -34,7 +34,7 @@ export default function CustomersPage() {
       <button onClick={() => void load()}>Reload</button>
       <ul>
         {customers.map((c) => (
-          <li key={c.id} dangerouslySetInnerHTML={{ __html: c.name }} />
+          <li key={c.id}>{c.name}</li>
         ))}
       </ul>
       <form
