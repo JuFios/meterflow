@@ -1,5 +1,6 @@
 import { EventsService } from '../../src/events.service';
 import { InvoiceService } from '../../src/invoice.service';
+import { Metrics } from '../../src/metrics';
 import { DEMO, seedDemo } from '../../src/seed';
 import { TestDatabase, createTestDatabase } from './support/test-db';
 
@@ -55,7 +56,7 @@ describe('billing period boundaries', () => {
       },
     ]);
 
-    await new InvoiceService(db.app, events).run(DEMO.acme, '2026-11');
+    await new InvoiceService(db.app, events, new Metrics()).run(DEMO.acme, '2026-11');
 
     const { rows } = await db.pool.query<{ description: string; quantity: string }>(
       `SELECT l.description, l.quantity::text AS quantity

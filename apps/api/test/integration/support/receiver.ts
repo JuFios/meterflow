@@ -27,6 +27,8 @@ export interface Receiver {
   port: number;
   /** Every request in arrival order, recorded before it is answered. */
   received: ReceivedRequest[];
+  /** The most requests that were open at once: received and neither answered nor closed. */
+  readonly maxOpen: number;
   waitFor(count: number, timeoutMs?: number): Promise<void>;
   releaseAll(): void;
   /** Stops the server and destroys open connections, held and trickling ones included. */
@@ -45,6 +47,8 @@ export async function startReceiver(
   const received: ReceivedRequest[] = [];
   const held: Array<() => void> = [];
   const timers = new Set<NodeJS.Timeout>();
+  let open = 0;
+  let maxOpen = 0;
 
   const answer = (step: ReceiverStep, res: ServerResponse): void => {
     if (step.trickle) {
@@ -66,6 +70,9 @@ export async function startReceiver(
     req.on('end', () => {
       const step = script.length === 0 ? {} : script[Math.min(received.length, script.length - 1)];
       received.push({ body: Buffer.concat(chunks).toString('utf8'), headers: req.headers });
+      open++;
+      maxOpen = Math.max(maxOpen, open);
+      res.once('close', () => open--);
       if (step.destroy) {
         req.socket.destroy();
         return;
@@ -90,6 +97,9 @@ export async function startReceiver(
     url: `http://127.0.0.1:${port}/hook`,
     port,
     received,
+    get maxOpen() {
+      return maxOpen;
+    },
     async waitFor(count, timeoutMs = 5000) {
       const deadline = Date.now() + timeoutMs;
       while (received.length < count) {

@@ -1,6 +1,6 @@
 import { OnApplicationShutdown } from '@nestjs/common';
 import type { Pool, QueryResult, QueryResultRow } from 'pg';
-import { Queryable, connectFromEnv, inTenantTransaction } from './db';
+import { Queryable, checkOut, connectFromEnv, inTenantTransaction } from './db';
 
 /**
  * The webhook dispatcher's connection, as the worker role. The outbox and the deliveries queue hold the messages of
@@ -13,7 +13,7 @@ export class WorkerDb implements OnApplicationShutdown {
 
   constructor(private readonly pool: Pool) {}
 
-  /** `poolSize`: one connection per delivery sent at once, plus the claim. */
+  /** `poolSize`: attempts hold a connection only while they read the endpoint or record a result, never while sending. */
   static async connect(poolSize = 5): Promise<WorkerDb> {
     return new WorkerDb(await connectFromEnv('WORKER_DATABASE_URL', poolSize));
   }
@@ -24,6 +24,60 @@ export class WorkerDb implements OnApplicationShutdown {
 
   withTenant<T>(tenantId: string, fn: (q: Queryable) => Promise<T>): Promise<T> {
     return inTenantTransaction(this.pool, tenantId, fn);
+  }
+
+  /** Runs `fn` in one READ COMMITTED transaction without a tenant scope, for the cross-tenant queue only. */
+  async transaction<T>(fn: (q: Queryable) => Promise<T>): Promise<T> {
+    const { client, release } = await checkOut(this.pool);
+    let broken: Error | undefined;
+    try {
+      await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+      const result = await fn(client);
+      await client.query('COMMIT');
+      return result;
+    } catch (err) {
+      await client.query('ROLLBACK').catch((rollbackErr: Error) => {
+        broken = rollbackErr;
+      });
+      throw err;
+    } finally {
+      release(broken);
+    }
+  }
+
+  /**
+   * Runs `fn` while holding the session-level advisory lock named by `key`, if no other session holds it; otherwise
+   * returns `{ acquired: false }` without running it. The lock lives on one connection set aside for the whole call,
+   * so it is released when `fn` ends, and also by Postgres if the process or the connection dies. A connection whose
+   * unlock failed is destroyed instead of being reused, so the lock cannot outlive the call on a pooled connection.
+   */
+  async withSessionLock<T>(
+    key: string,
+    fn: () => Promise<T>,
+  ): Promise<{ acquired: true; value: T } | { acquired: false }> {
+    // If the server ends the connection meanwhile, the unlock fails and the connection is destroyed; the server has
+    // released the lock with the session.
+    const { client, release } = await checkOut(this.pool);
+    let broken: Error | undefined;
+    try {
+      const { rows } = await client.query<{ locked: boolean }>(
+        'SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS locked',
+        [key],
+      );
+      if (!rows[0].locked) return { acquired: false };
+      try {
+        return { acquired: true, value: await fn() };
+      } finally {
+        await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [key]).catch((err: Error) => {
+          broken = err;
+        });
+      }
+    } catch (err) {
+      broken ??= err as Error;
+      throw err;
+    } finally {
+      release(broken);
+    }
   }
 
   async close(): Promise<void> {

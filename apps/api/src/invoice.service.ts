@@ -3,6 +3,7 @@ import { adjustmentLines, monthPeriod, parsePlan, ratePeriod } from '@meterflow/
 import type { BilledLine, Period, RatedDocument, Segment } from '@meterflow/billing-core';
 import { Db, Queryable } from './db';
 import { EventsService } from './events.service';
+import { Metrics } from './metrics';
 import { lockPeriodExclusive } from './period-lock';
 
 export type DocumentStatus = 'draft' | 'issued' | 'void';
@@ -13,6 +14,8 @@ export interface RunOptions {
    * again is the tenant's decision, so the automatic month close sets this; a run requested through the API does not.
    */
   leaveVoided?: boolean;
+  /** What started the run, for its metrics: a request to the API (the default) or the month close. */
+  trigger?: 'api' | 'month_close';
 }
 
 export interface RunResult {
@@ -27,6 +30,7 @@ export class InvoiceService {
   constructor(
     private readonly db: Db,
     private readonly events: EventsService,
+    private readonly metrics: Metrics,
   ) {}
 
   /**
@@ -43,6 +47,23 @@ export class InvoiceService {
    * by the transaction that handles it, so parallel runs create one adjustment per mark.
    */
   async run(tenantId: string, month: string, options: RunOptions = {}): Promise<RunResult> {
+    const stop = this.metrics.billingRunDuration.startTimer({ trigger: options.trigger ?? 'api' });
+    try {
+      const result = await this.runMonth(tenantId, month, options);
+      this.metrics.billingDocuments.inc(
+        { kind: 'invoice' },
+        result.results.filter((r) => r.status === 'issued').length,
+      );
+      this.metrics.billingDocuments.inc({ kind: 'adjustment' }, result.adjustmentIds.length);
+      stop({ outcome: 'ok' });
+      return result;
+    } catch (err) {
+      stop({ outcome: 'error' });
+      throw err;
+    }
+  }
+
+  private async runMonth(tenantId: string, month: string, options: RunOptions): Promise<RunResult> {
     const period = monthPeriod(month);
     const start = period.start.toISOString();
     const end = period.end.toISOString();
@@ -76,7 +97,10 @@ export class InvoiceService {
     const results: RunResult['results'] = [];
     for (const customerId of customers) {
       const result = await this.db.withTenant(tenantId, async (q) => {
-        await lockPeriodExclusive(q, tenantId, start);
+        // Issuing takes the month's exclusive lock, so an event of the month is either on the invoice or marked late.
+        // A draft of a month still running does not: the next run recomputes it, and taking the lock would stall
+        // ingestion of the month once per customer. `ended` comes from the database clock, which only moves forward.
+        if (ended) await lockPeriodExclusive(q, tenantId, start);
         if (options.leaveVoided) {
           // Checked under the period lock, which a void takes too: no void commits between this check and the
           // invoice written below, so a voided customer is either seen here or voided only after this run.
@@ -102,7 +126,11 @@ export class InvoiceService {
             FOR UPDATE`,
           [tenantId, customerId, period.start],
         );
-        // A guard only: a void takes the period lock held here, so it cannot land between the insert and this lock.
+        // A guard only: a void takes the period lock, held here when the month has ended, so it cannot land between
+        // the insert and this lock. A draft run holds no period lock, but a month still running has no issued
+        // invoice to void. A draft run that started before the month ended and reaches a customer only after another
+        // run issued and a void voided its invoice writes a new draft instead; the month close then bills it again, as
+        // it would after a run by hand.
         if (current.rows.length === 0) throw new ConflictException('the invoice changed while billing; run again');
         const invoiceId = Number(current.rows[0].id);
         if (current.rows[0].status === 'issued') {

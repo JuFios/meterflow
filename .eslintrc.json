@@ -6,5 +6,19 @@
   "extends": ["eslint:recommended", "plugin:@typescript-eslint/recommended"],
   "env": { "node": true, "jest": true, "browser": true },
   "ignorePatterns": ["dist", ".next", "node_modules"],
-  "rules": { "@typescript-eslint/no-unused-vars": ["warn", { "argsIgnorePattern": "^_" }] }
+  "rules": { "@typescript-eslint/no-unused-vars": ["warn", { "argsIgnorePattern": "^_" }] },
+  "overrides": [
+    {
+      "files": ["packages/*/{src,test}/**/*.ts", "apps/api/{src,test}/**/*.ts"],
+      "parserOptions": {
+        "project": ["./apps/api/tsconfig.json", "./packages/billing-core/tsconfig.json"],
+        "tsconfigRootDir": "."
+      },
+      "rules": {
+        "@typescript-eslint/no-floating-promises": "error",
+        "@typescript-eslint/no-misused-promises": "error",
+        "@typescript-eslint/await-thenable": "error"
+      }
+    }
+  ]
 }

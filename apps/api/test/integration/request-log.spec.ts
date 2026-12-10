@@ -1,3 +1,6 @@
+import { request as httpRequest } from 'node:http';
+import { CustomersService } from '../../src/customers.service';
+import { Db } from '../../src/db';
 import { DEMO, seedDemo } from '../../src/seed';
 import { TestApi, startTestApi } from './support/http';
 import { DEMO_KEYS } from './support/keys';
@@ -58,10 +61,10 @@ describe('request log', () => {
   function requestLines(): Record<string, unknown>[] {
     return output
       .join('')
-      .replace(new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g'), '') // terminal colour codes
       .split('\n')
-      .filter((line) => line.includes('[http]'))
-      .map((line) => JSON.parse(line.slice(line.indexOf('{'))) as Record<string, unknown>);
+      .filter((line) => line.startsWith('{'))
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter((line) => line.msg === 'request');
   }
 
   it('logs method, path, status, duration, tenant and request id', async () => {
@@ -69,7 +72,20 @@ describe('request log', () => {
     await settle();
 
     const [line] = requestLines();
-    expect(Object.keys(line).sort()).toEqual(['durationMs', 'method', 'path', 'requestId', 'status', 'tenantId']);
+    expect(Object.keys(line).sort()).toEqual([
+      'aborted',
+      'context',
+      'durationMs',
+      'method',
+      'msg',
+      'path',
+      'requestId',
+      'route',
+      'status',
+      'tenantId',
+      'time',
+      'level',
+    ].sort());
     expect(line).toMatchObject({ method: 'GET', path: '/v1/customers', status: 200, tenantId: DEMO.acme });
     expect(typeof line.durationMs).toBe('number');
     expect(line.requestId).toBe(res.headers.get('x-request-id'));
@@ -81,15 +97,15 @@ describe('request log', () => {
 
     const [line] = requestLines();
     expect(line).toMatchObject({ method: 'GET', path: '/v1/customers', status: 401 });
-    expect(line).not.toHaveProperty('tenantId');
+    expect(line.tenantId).toBeNull();
   });
 
   it('uses a well-formed incoming request id and replaces a malformed one', async () => {
-    const kept = await api.request('GET', '/health', { headers: { 'x-request-id': 'abc-123' } });
+    const kept = await api.request('GET', '/v1/customers', { headers: { 'x-request-id': 'abc-123' } });
     expect(kept.headers.get('x-request-id')).toBe('abc-123');
 
     for (const bad of ['bad id!', 'x'.repeat(65), '{"status":500}']) {
-      const replaced = await api.request('GET', '/health', { headers: { 'x-request-id': bad } });
+      const replaced = await api.request('GET', '/v1/customers', { headers: { 'x-request-id': bad } });
       expect(replaced.headers.get('x-request-id')).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
     }
     await settle();
@@ -97,5 +113,110 @@ describe('request log', () => {
     const ids = requestLines().map((line) => line.requestId);
     expect(ids[0]).toBe('abc-123');
     expect(ids.slice(1)).not.toContain('bad id!');
+  });
+
+  it('logs the route pattern, never the raw id', async () => {
+    await api.request('GET', '/v1/invoices/123', { key: DEMO_KEYS.acme });
+    await settle();
+
+    const [line] = requestLines();
+    expect(line).toMatchObject({ route: '/v1/invoices/:id', path: '/v1/invoices/123' });
+  });
+
+  it('logs a request the body parser refuses', async () => {
+    const body = { events: [{ pad: 'x'.repeat(1_100_000) }] };
+    const res = await api.request('POST', '/v1/events', {
+      key: DEMO_KEYS.acme,
+      body,
+      headers: { 'x-request-id': 'too-big-1' },
+    });
+    expect(res.status).toBe(413);
+    await settle();
+
+    expect(requestLines().find((line) => line.requestId === 'too-big-1')).toMatchObject({ status: 413 });
+  });
+
+  it('logs a request the client abandoned', async () => {
+    const url = new URL(api.baseUrl);
+    await new Promise<void>((resolve) => {
+      const req = httpRequest(
+        {
+          host: url.hostname,
+          port: url.port,
+          method: 'POST',
+          path: '/v1/events',
+          headers: {
+            'content-type': 'application/json',
+            'content-length': '1000',
+            'x-api-key': DEMO_KEYS.acme,
+            'x-request-id': 'abandoned-1',
+          },
+        },
+        () => undefined,
+      );
+      req.on('error', () => undefined);
+      req.write('{"events":[');
+      setTimeout(() => {
+        req.destroy();
+        resolve();
+      }, 50);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    expect(requestLines().find((line) => line.requestId === 'abandoned-1')).toMatchObject({
+      aborted: true,
+      status: null,
+    });
+  });
+
+  it('lines written while handling a request carry its request id', async () => {
+    jest.spyOn(CustomersService.prototype, 'list').mockRejectedValue(new Error('boom'));
+
+    const res = await api.request('GET', '/v1/customers', {
+      key: DEMO_KEYS.acme,
+      headers: { 'x-request-id': 'boom-1' },
+    });
+    expect(res.status).toBe(500);
+    await settle();
+
+    const lines = output
+      .join('')
+      .split('\n')
+      .filter((line) => line.startsWith('{'))
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(lines.find((line) => line.level === 'error')).toMatchObject({ requestId: 'boom-1', tenantId: DEMO.acme });
+  });
+
+  it('leaves successful probes out of the request log', async () => {
+    expect((await api.request('GET', '/health')).status).toBe(200);
+    expect((await api.request('GET', '/ready')).status).toBe(200);
+    expect((await api.request('GET', '/health?x=1')).status).toBe(200);
+    expect((await api.request('GET', '/v1/customers', { key: DEMO_KEYS.acme })).status).toBe(200);
+    await settle();
+
+    const lines = requestLines();
+    expect(lines.filter((line) => line.path === '/health' || line.path === '/ready')).toEqual([]);
+    expect(lines.find((line) => line.path === '/v1/customers')).toMatchObject({ status: 200 });
+  });
+
+  it('logs a probe that failed', async () => {
+    jest.spyOn(api.get(Db), 'ping').mockRejectedValue(new Error('down'));
+
+    expect((await api.request('GET', '/ready')).status).toBe(503);
+    await settle();
+
+    const lines = requestLines().filter((line) => line.path === '/ready');
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ path: '/ready', status: 503 });
+  });
+
+  it('writes only valid JSON lines', async () => {
+    await api.request('GET', '/v1/customers', { key: DEMO_KEYS.acme });
+    await api.request('GET', '/v1/customers', { key: 'wrong-key-secret-000' });
+    await settle();
+
+    const lines = output.join('').split('\n').filter((line) => line !== '');
+    expect(lines.length).toBeGreaterThan(0);
+    for (const line of lines) expect(typeof JSON.parse(line)).toBe('object');
   });
 });

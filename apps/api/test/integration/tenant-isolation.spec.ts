@@ -5,7 +5,7 @@ import { createServer } from 'http';
 import type { AddressInfo } from 'net';
 import { DEMO, seedDemo } from '../../src/seed';
 import { startDispatcher } from './support/dispatcher';
-import { TestApi, startTestApi } from './support/http';
+import { TestApi, logText, startTestApi } from './support/http';
 import { DEMO_KEYS } from './support/keys';
 import { TestDatabase, createTestDatabase } from './support/test-db';
 
@@ -329,7 +329,7 @@ const matrix: MatrixRow[] = [
 
         // The secrets' associated data would also stop a delivery to another tenant's endpoint; the endpoint
         // must not even be considered, or the code line would rest on the encryption alone.
-        const lines = warn.mock.calls.map((c) => String(c[0]));
+        const lines = warn.mock.calls.map((c) => logText(c[0]));
         expect(lines.filter((l) => l.startsWith(`webhook endpoint ${globexEndpoint.body.id}:`))).toEqual([]);
         expect(acmeReceiver.received.length).toBeGreaterThan(0);
         for (const r of acmeReceiver.received) {

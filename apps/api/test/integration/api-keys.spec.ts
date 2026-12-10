@@ -1,3 +1,4 @@
+import { ApiKeysService } from '../../src/api-keys.service';
 import { createHash } from 'crypto';
 import { API_KEY_PATTERN } from '../../src/api-key';
 import { DEMO, seedDemo } from '../../src/seed';
@@ -171,6 +172,20 @@ describe('api keys', () => {
     const stale = await lastUsed();
     await api.request('GET', '/v1/customers', { key: DEMO_KEYS.acme });
     expect((await lastUsed())!.getTime()).toBeGreaterThan(stale!.getTime());
+  });
+
+  it('authenticates a key used within the last minute without a write transaction', async () => {
+    const service = new ApiKeysService(db.app);
+    const transactions = jest.spyOn(db.app, 'withTenant');
+
+    await expect(service.authenticate(DEMO_KEYS.acme)).resolves.toBe(DEMO.acme);
+    await expect(service.authenticate(DEMO_KEYS.acme)).resolves.toBe(DEMO.acme);
+    expect(transactions).toHaveBeenCalledTimes(1);
+
+    await db.pool.query(`UPDATE api_keys SET last_used_at = now() - interval '2 minutes'`);
+    await expect(service.authenticate(DEMO_KEYS.acme)).resolves.toBe(DEMO.acme);
+    expect(transactions).toHaveBeenCalledTimes(2);
+    transactions.mockRestore();
   });
 
   it.each([

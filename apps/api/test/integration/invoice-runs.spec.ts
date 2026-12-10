@@ -1,5 +1,6 @@
 import { EventsService } from '../../src/events.service';
 import { InvoiceService } from '../../src/invoice.service';
+import { Metrics } from '../../src/metrics';
 import { DEMO, seedDemo } from '../../src/seed';
 import { TestApi, startTestApi } from './support/http';
 import { DEMO_KEYS } from './support/keys';
@@ -123,7 +124,7 @@ describe('invoice runs', () => {
         RETURN NEW;
       END $$;
       CREATE TRIGGER fail_outbox BEFORE INSERT ON outbox FOR EACH ROW EXECUTE FUNCTION fail_outbox();`);
-    const invoices = new InvoiceService(db.app, new EventsService(db.app));
+    const invoices = new InvoiceService(db.app, new EventsService(db.app), new Metrics());
 
     await expect(invoices.run(DEMO.acme, '2026-11')).rejects.toThrow(/outbox write failed/);
 

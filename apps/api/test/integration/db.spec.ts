@@ -1,7 +1,8 @@
 import { randomBytes } from 'crypto';
 import { Pool } from 'pg';
 import { parseApiKey } from '../../src/api-key';
-import { Db, assertRowSecurityApplies } from '../../src/db';
+import { Db, assertRowSecurityApplies, connectFromEnv, inTenantTransaction } from '../../src/db';
+import { WorkerDb } from '../../src/worker-db';
 import { DEMO, DEMO_KEYS, seedDemo } from '../../src/seed';
 import { TestDatabase, createTestDatabase, roleUrl } from './support/test-db';
 
@@ -157,5 +158,119 @@ describe('tenant-scoped database access', () => {
       if (previous === undefined) delete process.env.DATABASE_URL;
       else process.env.DATABASE_URL = previous;
     }
+  });
+
+  describe('a connection lost inside a transaction', () => {
+    // Postgres ends the session (a restart, a failover, an administrator) while the transaction is running.
+    async function terminateLater(applicationName: string): Promise<void> {
+      for (let i = 0; i < 100; i++) {
+        const { rowCount } = await db.pool.query(
+          `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = $1 AND state = 'active'`,
+          [applicationName],
+        );
+        if (rowCount) return;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      throw new Error('the transaction never started');
+    }
+
+    it('rejects the tenant transaction instead of crashing, and the pool recovers', async () => {
+      const pool = new Pool({ connectionString: roleUrl(db.name, 'app'), max: 1, application_name: 'lost-tenant' });
+      try {
+        const running = inTenantTransaction(pool, DEMO.acme, (q) => q.query('SELECT pg_sleep(10)'));
+        await terminateLater('lost-tenant');
+        await expect(running).rejects.toThrow();
+        const again = await inTenantTransaction(pool, DEMO.acme, (q) => q.query<{ one: number }>('SELECT 1 AS one'));
+        expect(again.rows[0].one).toBe(1);
+      } finally {
+        await pool.end();
+      }
+    });
+
+    it('rejects the worker transaction instead of crashing, and the pool recovers', async () => {
+      const pool = new Pool({ connectionString: roleUrl(db.name, 'worker'), max: 1, application_name: 'lost-worker' });
+      const workerDb = new WorkerDb(pool);
+      try {
+        const running = workerDb.transaction((q) => q.query('SELECT pg_sleep(10)'));
+        await terminateLater('lost-worker');
+        await expect(running).rejects.toThrow();
+        const again = await workerDb.transaction((q) => q.query<{ one: number }>('SELECT 1 AS one'));
+        expect(again.rows[0].one).toBe(1);
+      } finally {
+        await workerDb.close();
+      }
+    });
+  });
+
+  describe('service pools', () => {
+    const variable = 'METERFLOW_TEST_SERVICE_URL';
+
+    afterEach(async () => {
+      delete process.env[variable];
+      await db.pool.query(`ALTER DATABASE "${db.name}" RESET default_transaction_isolation`);
+    });
+
+    async function sessionSettings(
+      url: string,
+    ): Promise<{ isolation: string; timeZone: string; statementTimeout: string; idleTimeout: string }> {
+      process.env[variable] = url;
+      const pool = await connectFromEnv(variable, 1);
+      try {
+        const { rows } = await pool.query<{ isolation: string; time_zone: string; statement: string; idle: string }>(
+          `SELECT current_setting('transaction_isolation') AS isolation, current_setting('TimeZone') AS time_zone,
+                  current_setting('statement_timeout') AS statement,
+                  current_setting('idle_in_transaction_session_timeout') AS idle`,
+        );
+        return {
+          isolation: rows[0].isolation,
+          timeZone: rows[0].time_zone,
+          statementTimeout: rows[0].statement,
+          idleTimeout: rows[0].idle,
+        };
+      } finally {
+        await pool.end();
+      }
+    }
+
+    it('run single statements at read committed when the database default is serializable', async () => {
+      await db.pool.query(`ALTER DATABASE "${db.name}" SET default_transaction_isolation = 'serializable'`);
+      const { isolation } = await sessionSettings(roleUrl(db.name, 'worker'));
+      expect(isolation).toBe('read committed');
+    });
+
+    it('refuse a value that is not a URL without echoing it', async () => {
+      process.env[variable] = 'host=localhost password=s3cret-value';
+      const failure = connectFromEnv(variable, 1);
+      await expect(failure).rejects.toThrow(`${variable} must be a postgres:// URL`);
+      await expect(failure).rejects.not.toThrow(/s3cret-value/);
+    });
+
+    it('keep the options of the connection URL', async () => {
+      await db.pool.query(`ALTER DATABASE "${db.name}" SET default_transaction_isolation = 'serializable'`);
+      const url = new URL(roleUrl(db.name, 'worker'));
+      url.searchParams.set('options', '-c TimeZone=Asia/Kathmandu');
+      expect(await sessionSettings(url.toString())).toMatchObject({
+        isolation: 'read committed',
+        timeZone: 'Asia/Kathmandu',
+      });
+    });
+
+    it('bound how long a statement runs and a transaction stays idle', async () => {
+      const settings = await sessionSettings(roleUrl(db.name, 'app'));
+      expect(settings).toMatchObject({ statementTimeout: '30s', idleTimeout: '1min' });
+    });
+
+    it('let the connection URL change the time limits but not the isolation level', async () => {
+      const url = new URL(roleUrl(db.name, 'worker'));
+      url.searchParams.set(
+        'options',
+        '-c statement_timeout=2min -c idle_in_transaction_session_timeout=5min -c default_transaction_isolation=serializable',
+      );
+      expect(await sessionSettings(url.toString())).toMatchObject({
+        isolation: 'read committed',
+        statementTimeout: '2min',
+        idleTimeout: '5min',
+      });
+    });
   });
 });

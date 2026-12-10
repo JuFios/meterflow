@@ -1,0 +1,46 @@
+{
+  "config": {
+    "rate": 50,
+    "batch": 100,
+    "duration": "60s",
+    "retryShare": 0.05,
+    "hot": true
+  },
+  "batches": {
+    "count": 3001,
+    "rate": 50.00787010895388
+  },
+  "requestDurationMs": {
+    "p(99)": 15.016967999999997,
+    "max": 65.448875,
+    "avg": 9.553121094154813,
+    "med": 9.403333,
+    "p(90)": 10.5104752,
+    "p(95)": 11.239608599999999
+  },
+  "failedRequests": {
+    "passes": 0,
+    "fails": 3165,
+    "rate": 0
+  },
+  "eventsAccepted": {
+    "count": 300100,
+    "rate": 5000.787010895388
+  },
+  "eventsDuplicate": {
+    "count": 16400,
+    "rate": 273.2852615084451
+  },
+  "eventsUnexpected": {
+    "count": 0,
+    "rate": 0
+  },
+  "thresholds": {
+    "http_req_failed": {
+      "rate<0.01": true
+    },
+    "events_unexpected": {
+      "count==0": true
+    }
+  }
+}

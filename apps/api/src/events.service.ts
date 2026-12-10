@@ -19,7 +19,7 @@ const DAYS_START = `(${FIRST_DAY}::timestamp AT TIME ZONE 'UTC')`;
 const DAYS_END = `(${LAST_DAY}::timestamp AT TIME ZONE 'UTC')`;
 
 // Clock skew between event producers and the database.
-const FUTURE_TOLERANCE_MINUTES = 5;
+export const FUTURE_TOLERANCE_MINUTES = 5;
 
 type BillingReason = Extract<
   RejectReason,
@@ -159,10 +159,9 @@ export class EventsService {
    * For each event, the first reason it cannot be billed, or null when it can: unknown customer, an occurredAt more
    * than the tolerance ahead of the database clock (one clock for all API instances), no subscription active at
    * occurredAt (half-open), or a meter that is not in the plan of such a subscription. The API changes subscriptions
-   * only from a midnight more than the same tolerance ahead, so a change does not reach the instant of an event it
-   * accepts. Both checks read `now()`, the start of their own transaction: an ingestion that starts while a change is
-   * still in progress, about five minutes before its midnight, can classify an event right after that midnight
-   * against the old subscription. The window is the duration of the change transaction.
+   * only from a midnight more than PLAN_CHANGE_MARGIN_MINUTES ahead, checked against the clock as the change's last
+   * statement (see SubscriptionsService), so a change never reaches the instant of an event an ingestion racing it
+   * accepts against the old subscription.
    */
   private async classify(
     q: Queryable,

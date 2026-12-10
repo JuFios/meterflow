@@ -92,6 +92,8 @@ export class ApiKeysService {
     if (!found) return null;
     const stored = found.secretHash;
     if (stored.length !== parsed.secretHash.length || !timingSafeEqual(stored, parsed.secretHash)) return null;
+    // Last use is kept to the minute; a key used within it needs no write, which saves a transaction per request.
+    if (found.usedRecently) return found.tenantId;
     await this.db.withTenant(found.tenantId, (q) =>
       q.query(
         `UPDATE api_keys SET last_used_at = now()

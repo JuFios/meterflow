@@ -1,10 +1,12 @@
 import { randomBytes } from 'crypto';
 import {
+  loadApiMetricsConfig,
   loadDestinationPolicy,
   loadIngestLimits,
   loadTenantLimits,
   loadWebhookDeliveryConfig,
   loadWebhookSecretKey,
+  loadWorkerMetricsConfig,
 } from '../src/config';
 
 describe('loadWebhookSecretKey', () => {
@@ -68,7 +70,12 @@ describe('rate limit settings', () => {
 
 describe('loadWebhookDeliveryConfig', () => {
   it('uses the defaults', () => {
-    expect(loadWebhookDeliveryConfig({})).toEqual({ pollIntervalMs: 2000, timeoutMs: 10000, batchSize: 20 });
+    expect(loadWebhookDeliveryConfig({})).toEqual({
+      pollIntervalMs: 2000,
+      timeoutMs: 10000,
+      batchSize: 20,
+      endpointConcurrency: 5,
+    });
   });
 
   it('reads DISPATCH_INTERVAL_MS', () => {
@@ -76,6 +83,7 @@ describe('loadWebhookDeliveryConfig', () => {
       pollIntervalMs: 500,
       timeoutMs: 10000,
       batchSize: 20,
+      endpointConcurrency: 5,
     });
   });
 
@@ -84,7 +92,19 @@ describe('loadWebhookDeliveryConfig', () => {
       pollIntervalMs: 2000,
       timeoutMs: 1000,
       batchSize: 100,
+      endpointConcurrency: 5,
     });
+  });
+
+  it('reads WEBHOOK_ENDPOINT_CONCURRENCY', () => {
+    expect(loadWebhookDeliveryConfig({ WEBHOOK_ENDPOINT_CONCURRENCY: '1' }).endpointConcurrency).toBe(1);
+    expect(loadWebhookDeliveryConfig({ WEBHOOK_ENDPOINT_CONCURRENCY: '100' }).endpointConcurrency).toBe(100);
+  });
+
+  it.each(['0', '101', '2.5'])('rejects WEBHOOK_ENDPOINT_CONCURRENCY %s', (value) => {
+    expect(() => loadWebhookDeliveryConfig({ WEBHOOK_ENDPOINT_CONCURRENCY: value })).toThrow(
+      'WEBHOOK_ENDPOINT_CONCURRENCY',
+    );
   });
 
   it.each(['0', '99', 'abc', '3600001'])('rejects DISPATCH_INTERVAL_MS %s', (value) => {
@@ -128,5 +148,35 @@ describe('loadDestinationPolicy', () => {
     expect(() => loadDestinationPolicy({ WEBHOOK_ALLOW_PRIVATE_ADDRESSES: value })).toThrow(
       'WEBHOOK_ALLOW_PRIVATE_ADDRESSES',
     );
+  });
+});
+
+describe('loadWorkerMetricsConfig', () => {
+  it('defaults to port 9464', () => {
+    expect(loadWorkerMetricsConfig({})).toEqual({ port: 9464 });
+  });
+
+  it('reads the port and accepts 0, which turns the server off', () => {
+    expect(loadWorkerMetricsConfig({ WORKER_METRICS_PORT: '9100' })).toEqual({ port: 9100 });
+    expect(loadWorkerMetricsConfig({ WORKER_METRICS_PORT: '0' })).toEqual({ port: 0 });
+  });
+
+  it.each(['abc', '70000', '-1', '1.5'])('rejects %s', (value) => {
+    expect(() => loadWorkerMetricsConfig({ WORKER_METRICS_PORT: value })).toThrow('WORKER_METRICS_PORT');
+  });
+});
+
+describe('loadApiMetricsConfig', () => {
+  it('defaults to port 9465', () => {
+    expect(loadApiMetricsConfig({})).toEqual({ port: 9465 });
+  });
+
+  it('reads the port and accepts 0, which turns the server off', () => {
+    expect(loadApiMetricsConfig({ API_METRICS_PORT: '9100' })).toEqual({ port: 9100 });
+    expect(loadApiMetricsConfig({ API_METRICS_PORT: '0' })).toEqual({ port: 0 });
+  });
+
+  it.each(['abc', '70000', '-1', '1.5'])('rejects %s', (value) => {
+    expect(() => loadApiMetricsConfig({ API_METRICS_PORT: value })).toThrow('API_METRICS_PORT');
   });
 });

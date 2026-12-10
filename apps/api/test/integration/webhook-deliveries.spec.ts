@@ -2,7 +2,7 @@ import { Logger } from '@nestjs/common';
 import * as net from 'net';
 import { DEMO, seedDemo } from '../../src/seed';
 import { TestDispatcher, startDispatcher } from './support/dispatcher';
-import { TestApi, startTestApi } from './support/http';
+import { TestApi, logText, startTestApi } from './support/http';
 import { DEMO_KEYS } from './support/keys';
 import { Receiver, ReceiverStep, startReceiver } from './support/receiver';
 import { TestDatabase, createTestDatabase } from './support/test-db';
@@ -314,7 +314,7 @@ describe('webhook deliveries', () => {
     expect(attempts.body).toHaveLength(1);
     expect(list.text).not.toContain('abc123');
     expect(attempts.text).not.toContain('abc123');
-    const lines = [...warn.mock.calls, ...error.mock.calls].map((c) => c.map(String).join(' '));
+    const lines = [...warn.mock.calls, ...error.mock.calls].map((c) => c.map(logText).join(' '));
     expect(lines.length).toBeGreaterThan(0);
     for (const line of lines) expect(line).not.toContain('abc123');
     const stored = await db.pool.query(

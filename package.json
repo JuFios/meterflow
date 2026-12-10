@@ -13,7 +13,11 @@
     "test:integration": "npm run build:core && npm run test:integration -w @meterflow/api",
     "test:tz": "bash scripts/test-tz.sh",
     "bench:seed": "docker compose exec -T postgres psql -U meterflow -d meterflow -v ON_ERROR_STOP=1 -f - < bench/seed-starter.sql",
-    "bench:explain": "docker compose exec -T postgres psql -U meterflow -d meterflow -v ON_ERROR_STOP=1 -f - < bench/explain-starter.sql"
+    "bench:explain": "docker compose exec -T postgres psql -U meterflow -d meterflow -v ON_ERROR_STOP=1 -f - < bench/explain-starter.sql",
+    "bench:seed:webhooks": "docker compose exec -T postgres psql -U meterflow -d meterflow -v ON_ERROR_STOP=1 -f - < bench/seed-webhooks.sql",
+    "bench:explain:current": "docker compose exec -T postgres psql -U meterflow -d meterflow -v ON_ERROR_STOP=1 -f - < bench/explain.sql",
+    "bench:load": "docker compose -f docker-compose.yml -f bench/compose.load.yml up -d --build api && docker compose -f docker-compose.yml -f bench/compose.load.yml --profile load run --rm k6",
+    "bench:load:hot": "docker compose -f docker-compose.yml -f bench/compose.load.yml up -d --build api && docker compose -f docker-compose.yml -f bench/compose.load.yml --profile load run --rm -e HOT=1 k6"
   },
   "devDependencies": {
     "@types/jest": "^29.5.12",
