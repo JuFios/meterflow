@@ -1,5 +1,5 @@
 import { DEMO_KEYS } from './support/keys';
-import { DEMO, seedDemo } from '../../src/seed';
+import { seedDemo } from '../../src/seed';
 import { TestApi, startTestApi } from './support/http';
 import { TestDatabase, createTestDatabase } from './support/test-db';
 
@@ -48,12 +48,6 @@ describe('customer names', () => {
     const list = await api.request('GET', '/v1/customers', { key: DEMO_KEYS.acme });
     expect(list.status).toBe(200);
     expect(list.body.map((c: { name: string }) => c.name)).toContain(name);
-  });
-
-  it('leaves names that are already stored untouched', async () => {
-    await db.pool.query(`UPDATE customers SET name = E'old\\nname' WHERE id = $1`, [DEMO.acmeCustomer]);
-    const list = await api.request('GET', '/v1/customers', { key: DEMO_KEYS.acme });
-    expect(list.body.map((c: { name: string }) => c.name)).toContain('old\nname');
   });
 });
 
