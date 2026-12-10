@@ -47,6 +47,9 @@ describe('screen states', () => {
       'GET /v1/invoices/7': {
         body: {
           id: '7',
+          kind: 'regular',
+          period_start: '2026-11-01T00:00:00.000Z',
+          status: 'issued',
           total_cents: '9007199254740993',
           lines: [{ description: 'Credit', quantity: '1', amount_cents: '-495' }],
         },

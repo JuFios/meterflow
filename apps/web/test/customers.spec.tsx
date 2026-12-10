@@ -64,6 +64,21 @@ describe('customers page', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('name required');
   });
 
+  it('adds one customer for a double click, then lists it', async () => {
+    const calls = mockApi({
+      'GET /v1/customers': [{ body: [] }, { body: [{ id: 'c1', name: 'Acme' }] }],
+      'POST /v1/customers': { status: 201, body: { id: 'c1', name: 'Acme' } },
+    });
+    render(<CustomersPage />);
+    await screen.findByText('No customers yet.');
+    fireEvent.change(screen.getByPlaceholderText('New customer'), { target: { value: 'Acme' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    expect(await screen.findByRole('link', { name: 'Acme' })).toBeTruthy();
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1);
+    expect((screen.getByPlaceholderText('New customer') as HTMLInputElement).value).toBe('');
+  });
+
   it('keeps a 10,000-character name in one wrapping text node', async () => {
     const name = 'x'.repeat(10000);
     mockApi({ 'GET /v1/customers': { body: [{ id: 'c1', name }] } });
