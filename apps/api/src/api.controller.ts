@@ -39,7 +39,7 @@ export const MAX_BATCH_EVENTS = 1000;
 const INVOICE_ID = /^[1-9]\d{0,17}$/;
 const DELIVERY_ID = /^[1-9]\d{0,17}$/;
 const KEYSET_ID = /^\d{1,18}$/;
-const DELIVERY_STATUSES: readonly string[] = ['pending', 'succeeded', 'dead'];
+const DELIVERY_STATUSES: readonly string[] = ['pending', 'succeeded', 'dead', 'cancelled'];
 const DELIVERIES_DEFAULT_LIMIT = 50;
 const DELIVERIES_MAX_LIMIT = 100;
 
@@ -233,6 +233,16 @@ export class ApiController {
     if (!DELIVERY_ID.test(id)) throw new NotFoundException();
     const result = await this.webhooks.rotateSecret(req.tenantId, id);
     if (result === null) throw new NotFoundException();
+    if (result === 'disabled') throw new ConflictException('endpoint is disabled');
+    return result;
+  }
+
+  @Post('webhooks/:id/disable')
+  @HttpCode(200)
+  async disableWebhook(@Req() req: TenantRequest, @Param('id') id: string) {
+    if (!DELIVERY_ID.test(id)) throw new NotFoundException();
+    const result = await this.webhooks.disableEndpoint(req.tenantId, id);
+    if (result === null) throw new NotFoundException();
     return result;
   }
 
@@ -250,7 +260,7 @@ export class ApiController {
     @Query('limit') limit: unknown,
   ) {
     if (status !== undefined && (typeof status !== 'string' || !DELIVERY_STATUSES.includes(status))) {
-      throw new BadRequestException('status must be pending, succeeded or dead');
+      throw new BadRequestException('status must be pending, succeeded, dead or cancelled');
     }
     if (endpointId !== undefined && (typeof endpointId !== 'string' || !KEYSET_ID.test(endpointId))) {
       throw new BadRequestException('endpointId must be an id');
@@ -287,6 +297,7 @@ export class ApiController {
     const result = await this.deliveries.retry(req.tenantId, id);
     if (result === 'not_found') throw new NotFoundException();
     if (result === 'not_dead') throw new ConflictException('only a dead delivery can be retried');
+    if (result === 'endpoint_disabled') throw new ConflictException('endpoint is disabled');
     return result;
   }
 

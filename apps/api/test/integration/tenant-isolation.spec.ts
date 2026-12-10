@@ -385,6 +385,19 @@ const matrix: MatrixRow[] = [
     },
   },
   {
+    name: "another tenant's endpoint cannot be disabled",
+    check: async ({ api, db, acme }) => {
+      const foreign = await api.request('POST', `/v1/webhooks/${acme.webhook}/disable`, { key: DEMO_KEYS.globex });
+      const missing = await api.request('POST', '/v1/webhooks/999999/disable', { key: DEMO_KEYS.globex });
+      expect(foreign.status).toBe(404);
+      expect(foreign.body).toEqual(missing.body);
+      const { rows } = await db.pool.query('SELECT disabled_at FROM webhook_endpoints WHERE id = $1', [acme.webhook]);
+      expect(rows).toEqual([{ disabled_at: null }]);
+      const delivery = await db.pool.query('SELECT status FROM webhook_deliveries WHERE id = $1', [acme.delivery]);
+      expect(delivery.rows).toEqual([{ status: 'pending' }]);
+    },
+  },
+  {
     name: "another tenant's delivery attempts are not found",
     check: async ({ api, acme }) => {
       const own = await api.request('GET', `/v1/webhooks/deliveries/${acme.delivery}/attempts`, { key: DEMO_KEYS.acme });

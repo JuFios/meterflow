@@ -42,6 +42,7 @@ describe('webhook endpoint limit', () => {
     const over = await create(DEMO_KEYS.acme, 2);
 
     expect(over.status).toBe(409);
+    expect(over.body.message).toBe(`a tenant may have at most ${MAX_ENDPOINTS_PER_TENANT} enabled webhook endpoints`);
     expect(await count(DEMO.acme)).toBe(MAX_ENDPOINTS_PER_TENANT);
   });
 

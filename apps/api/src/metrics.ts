@@ -77,7 +77,7 @@ export class ApiMetrics extends Metrics {
 export class DeliveryMetrics extends Metrics {
   readonly deliveries = new Counter<'outcome'>({
     name: 'meterflow_webhook_deliveries_total',
-    help: 'Deliveries that reached a final state on this worker: succeeded, or dead (no attempts left).',
+    help: 'Deliveries that reached a final state on this worker: succeeded, dead (no attempts left) or cancelled.',
     labelNames: ['outcome'],
     registers: [this.registry],
   });

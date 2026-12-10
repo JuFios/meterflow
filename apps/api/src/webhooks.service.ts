@@ -6,9 +6,10 @@ import { sealSecret, webhookSecretAad } from './secret-box';
 import { DestinationPolicy, WEBHOOK_DESTINATION_POLICY, checkEndpointUrl } from './webhook-destination';
 
 /**
- * Endpoints one tenant may have. Every message is sent to each of them, so the number bounds the work one message
- * makes for the dispatcher and how much one tenant can make the server send. Enforced by the database (migration
- * 0021, `webhook_endpoints_limit`) for every writer, under a per-tenant lock; the API answers 409 when it refuses.
+ * Enabled endpoints one tenant may have. Every message is sent to each of them, so the number bounds the work one
+ * message makes for the dispatcher and how much one tenant can make the server send. Enforced by the database
+ * (migration 0021, `webhook_endpoints_limit`; disabled endpoints do not count since 0027) for every writer, under a
+ * per-tenant lock; the API answers 409 when it refuses.
  */
 export const MAX_ENDPOINTS_PER_TENANT = 20;
 
@@ -38,7 +39,9 @@ export class WebhooksService {
         )
         .catch((err: { code?: string; constraint?: string }) => {
           if (err.code === '23514' && err.constraint === 'webhook_endpoints_limit') {
-            throw new ConflictException(`a tenant may have at most ${MAX_ENDPOINTS_PER_TENANT} webhook endpoints`);
+            throw new ConflictException(
+              `a tenant may have at most ${MAX_ENDPOINTS_PER_TENANT} enabled webhook endpoints`,
+            );
           }
           throw err;
         });
@@ -65,18 +68,19 @@ export class WebhooksService {
   async rotateSecret(
     tenantId: string,
     endpointId: string,
-  ): Promise<{ id: string; secret: string; previousSecretExpiresAt: string | null } | null> {
+  ): Promise<{ id: string; secret: string; previousSecretExpiresAt: string | null } | 'disabled' | null> {
     const secret = `whsec_${randomBytes(32).toString('base64url')}`;
     return this.db.withTenant(tenantId, async (q) => {
       await q.query(`SELECT pg_advisory_xact_lock(hashtextextended('webhook_endpoints/' || $1 || '/' || $2, 0))`, [
         tenantId,
         endpointId,
       ]);
-      const endpoint = await q.query('SELECT id FROM webhook_endpoints WHERE tenant_id = $1 AND id = $2', [
-        tenantId,
-        endpointId,
-      ]);
+      const endpoint = await q.query<{ disabled: boolean }>(
+        'SELECT disabled_at IS NOT NULL AS disabled FROM webhook_endpoints WHERE tenant_id = $1 AND id = $2',
+        [tenantId, endpointId],
+      );
       if (endpoint.rows.length === 0) return null;
+      if (endpoint.rows[0].disabled) return 'disabled';
       await q.query(
         `UPDATE webhook_secrets SET expires_at = statement_timestamp()
           WHERE tenant_id = $1 AND endpoint_id = $2 AND expires_at > statement_timestamp()`,
@@ -101,9 +105,59 @@ export class WebhooksService {
     });
   }
 
+  /**
+   * Disables an endpoint for good: it gets no new messages (the fan-out trigger skips it), its pending deliveries are
+   * cancelled, its secrets expire, and it no longer counts toward the endpoint limit. Its deliveries and attempts
+   * stay as the record of what was sent. One transaction, under the endpoint's lock that rotations take, so a
+   * rotation cannot add a secret to an endpoint being disabled. A delivery a dispatcher is sending at this moment
+   * loses its lease: that attempt may still reach the receiver, but its result is dropped and nothing is sent again.
+   * A message committed by a transaction that read the endpoints before this one can still get a delivery for the
+   * endpoint; the dispatcher reads `disabled_at` before sending and cancels it. Disabling again changes nothing and
+   * answers the same time. Null when the tenant has no such endpoint.
+   */
+  async disableEndpoint(
+    tenantId: string,
+    endpointId: string,
+  ): Promise<{ id: string; disabledAt: string; cancelledDeliveries: number } | null> {
+    return this.db.withTenant(tenantId, async (q) => {
+      await q.query(`SELECT pg_advisory_xact_lock(hashtextextended('webhook_endpoints/' || $1 || '/' || $2, 0))`, [
+        tenantId,
+        endpointId,
+      ]);
+      const found = await q.query<{ disabled_at: Date | null }>(
+        'SELECT disabled_at FROM webhook_endpoints WHERE tenant_id = $1 AND id = $2',
+        [tenantId, endpointId],
+      );
+      if (found.rows.length === 0) return null;
+      const already = found.rows[0].disabled_at;
+      if (already !== null) return { id: endpointId, disabledAt: already.toISOString(), cancelledDeliveries: 0 };
+      const disabled = await q.query<{ disabled_at: Date }>(
+        `UPDATE webhook_endpoints SET disabled_at = statement_timestamp()
+          WHERE tenant_id = $1 AND id = $2 RETURNING disabled_at`,
+        [tenantId, endpointId],
+      );
+      const cancelled = await q.query(
+        `UPDATE webhook_deliveries SET status = 'cancelled', lease_token = NULL, lease_expires_at = NULL
+          WHERE tenant_id = $1 AND endpoint_id = $2 AND status = 'pending'`,
+        [tenantId, endpointId],
+      );
+      await q.query(
+        `UPDATE webhook_secrets SET expires_at = statement_timestamp()
+          WHERE tenant_id = $1 AND endpoint_id = $2 AND (expires_at IS NULL OR expires_at > statement_timestamp())`,
+        [tenantId, endpointId],
+      );
+      return {
+        id: endpointId,
+        disabledAt: disabled.rows[0].disabled_at.toISOString(),
+        cancelledDeliveries: cancelled.rowCount ?? 0,
+      };
+    });
+  }
+
+  /** The tenant's endpoints, oldest first; disabled ones too, with `disabled_at`, so their deliveries can be read. */
   async listEndpoints(tenantId: string) {
     const { rows } = await this.db.withTenant(tenantId, (q) =>
-      q.query(`SELECT id, url FROM webhook_endpoints WHERE tenant_id = $1`, [tenantId]),
+      q.query(`SELECT id, url, disabled_at FROM webhook_endpoints WHERE tenant_id = $1 ORDER BY id`, [tenantId]),
     );
     return rows;
   }
