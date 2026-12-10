@@ -1,4 +1,5 @@
 import { request as httpRequest } from 'node:http';
+import { gzipSync } from 'node:zlib';
 import { CustomersService } from '../../src/customers.service';
 import { Db } from '../../src/db';
 import { DEMO, seedDemo } from '../../src/seed';
@@ -57,14 +58,39 @@ describe('request log', () => {
     for (const secret of secrets) expect(logged).not.toContain(secret);
   });
 
-  // The JSON of every request line written so far.
-  function requestLines(): Record<string, unknown>[] {
+  // The JSON of every line written so far.
+  function logLines(): Record<string, unknown>[] {
     return output
       .join('')
       .split('\n')
       .filter((line) => line.startsWith('{'))
-      .map((line) => JSON.parse(line) as Record<string, unknown>)
-      .filter((line) => line.msg === 'request');
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+  }
+
+  // The JSON of every request line written so far.
+  function requestLines(): Record<string, unknown>[] {
+    return logLines().filter((line) => line.msg === 'request');
+  }
+
+  function errorLines(): Record<string, unknown>[] {
+    return logLines().filter((line) => line.level === 'error');
+  }
+
+  /** Posts raw bytes with the given headers and resolves with the status and the exact body text. */
+  function postRaw(path: string, payload: Buffer, headers: Record<string, string>): Promise<{ status: number; text: string }> {
+    return new Promise((resolve, reject) => {
+      const req = httpRequest(
+        `${api.baseUrl}${path}`,
+        { method: 'POST', agent: false, headers: { ...headers, 'content-length': String(payload.length) } },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (chunk: Buffer) => chunks.push(chunk));
+          res.on('end', () => resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString('utf8') }));
+        },
+      );
+      req.on('error', reject);
+      req.end(payload);
+    });
   }
 
   it('logs method, path, status, duration, tenant and request id', async () => {
@@ -136,6 +162,74 @@ describe('request log', () => {
     expect(requestLines().find((line) => line.requestId === 'too-big-1')).toMatchObject({ status: 413 });
   });
 
+  // A body the parser refuses is the client's error: the request line records it, and no error line with a stack
+  // trace makes it look like a fault of the server. The answers stay what Express's parser and Nest send.
+  it.each([
+    ['/v1/events', 1_100_000],
+    ['/v1/customers', 110_000],
+  ])('logs a body over the limit on %s only as a request line', async (path, size) => {
+    const payload = Buffer.from(JSON.stringify({ pad: 'x'.repeat(size) }));
+    const res = await postRaw(path, payload, {
+      'content-type': 'application/json',
+      'x-api-key': DEMO_KEYS.acme,
+      'x-request-id': 'too-big-2',
+    });
+    expect(res.status).toBe(413);
+    expect(res.text).toBe('{"statusCode":413,"message":"request entity too large"}');
+    await settle();
+
+    expect(requestLines().find((line) => line.requestId === 'too-big-2')).toMatchObject({ path, status: 413 });
+    expect(errorLines()).toEqual([]);
+  });
+
+  it('logs a body that does not inflate only as a request line', async () => {
+    const res = await postRaw('/v1/customers', Buffer.from('not gzip at all'), {
+      'content-type': 'application/json',
+      'content-encoding': 'gzip',
+      'x-api-key': DEMO_KEYS.acme,
+      'x-request-id': 'bad-gzip-1',
+    });
+    expect(res.status).toBe(400);
+    // The server answers with the inflater's message, "incorrect header check". Under Jest that error comes from
+    // another realm, so `http-errors` inside the parser does not recognise it as an Error and uses its default message.
+    expect(res.text).toMatch(/^\{"statusCode":400,"message":"(incorrect header check|Bad Request)"\}$/);
+    await settle();
+
+    expect(requestLines().find((line) => line.requestId === 'bad-gzip-1')).toMatchObject({ status: 400 });
+    expect(errorLines()).toEqual([]);
+  });
+
+  it('logs malformed JSON only as a request line', async () => {
+    const res = await postRaw('/v1/events', Buffer.from('{"events":'), {
+      'content-type': 'application/json',
+      'x-api-key': DEMO_KEYS.acme,
+      'x-request-id': 'bad-json-1',
+    });
+    expect(res.status).toBe(400);
+    const answer = JSON.parse(res.text) as Record<string, unknown>;
+    expect(Object.keys(answer)).toEqual(['message', 'error', 'statusCode']);
+    expect(answer).toMatchObject({ statusCode: 400, error: 'Bad Request' });
+    await settle();
+
+    expect(requestLines().find((line) => line.requestId === 'bad-json-1')).toMatchObject({ status: 400 });
+    expect(errorLines()).toEqual([]);
+  });
+
+  it('logs a body with an unsupported encoding only as a request line', async () => {
+    const res = await postRaw('/v1/customers', gzipSync('{}'), {
+      'content-type': 'application/json',
+      'content-encoding': 'br',
+      'x-api-key': DEMO_KEYS.acme,
+      'x-request-id': 'bad-encoding-1',
+    });
+    expect(res.status).toBe(415);
+    expect(res.text).toBe('{"statusCode":415,"message":"unsupported content encoding \\"br\\""}');
+    await settle();
+
+    expect(requestLines().find((line) => line.requestId === 'bad-encoding-1')).toMatchObject({ status: 415 });
+    expect(errorLines()).toEqual([]);
+  });
+
   it('logs a request the client abandoned', async () => {
     const url = new URL(api.baseUrl);
     await new Promise<void>((resolve) => {
@@ -167,6 +261,7 @@ describe('request log', () => {
       aborted: true,
       status: null,
     });
+    expect(errorLines()).toEqual([]);
   });
 
   it('lines written while handling a request carry its request id', async () => {
@@ -179,12 +274,10 @@ describe('request log', () => {
     expect(res.status).toBe(500);
     await settle();
 
-    const lines = output
-      .join('')
-      .split('\n')
-      .filter((line) => line.startsWith('{'))
-      .map((line) => JSON.parse(line) as Record<string, unknown>);
-    expect(lines.find((line) => line.level === 'error')).toMatchObject({ requestId: 'boom-1', tenantId: DEMO.acme });
+    expect(res.text).toBe('{"statusCode":500,"message":"Internal server error"}');
+    expect(errorLines()).toEqual([
+      expect.objectContaining({ msg: 'boom', stack: expect.stringContaining('Error: boom'), requestId: 'boom-1', tenantId: DEMO.acme }),
+    ]);
   });
 
   it('leaves successful probes out of the request log', async () => {
