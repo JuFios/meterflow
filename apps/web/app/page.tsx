@@ -1,7 +1,9 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { api } from './api';
+import { useState } from 'react';
+import { api, ApiError } from './api';
+import { ErrorText, ResourceView } from './lib/states';
+import { useResource } from './lib/use-resource';
 
 interface Customer {
   id: string;
@@ -9,44 +11,40 @@ interface Customer {
 }
 
 export default function CustomersPage() {
-  const [key, setKey] = useState('');
-  const [customers, setCustomers] = useState<Customer[]>([]);
+  const customers = useResource<Customer[]>('/v1/customers');
   const [name, setName] = useState('');
-
-  const load = () => api<Customer[]>('/v1/customers').then(setCustomers);
-
-  useEffect(() => {
-    setKey(localStorage.getItem('mf_key') ?? '');
-    void load();
-  }, []);
+  const [addError, setAddError] = useState<ApiError | null>(null);
 
   return (
     <>
       <h1>Customers</h1>
-      <input
-        value={key}
-        placeholder="API key"
-        onChange={(e) => {
-          setKey(e.target.value);
-          localStorage.setItem('mf_key', e.target.value);
-        }}
-      />
-      <button onClick={() => void load()}>Reload</button>
-      <ul>
-        {customers.map((c) => (
-          <li key={c.id}>{c.name}</li>
-        ))}
-      </ul>
+      <ResourceView resource={customers} isEmpty={(list) => list.length === 0} empty={<p>No customers yet.</p>}>
+        {(list) => (
+          <ul>
+            {list.map((c) => (
+              <li key={c.id} style={{ overflowWrap: 'anywhere' }}>
+                {c.name}
+              </li>
+            ))}
+          </ul>
+        )}
+      </ResourceView>
       <form
         onSubmit={async (e) => {
           e.preventDefault();
-          await api('/v1/customers', { method: 'POST', body: JSON.stringify({ name }) });
-          setName('');
-          void load();
+          try {
+            await api('/v1/customers', { method: 'POST', body: JSON.stringify({ name }) });
+            setAddError(null);
+            setName('');
+            customers.reload();
+          } catch (err) {
+            setAddError(err instanceof ApiError ? err : new ApiError(0, 'The API cannot be reached.'));
+          }
         }}
       >
         <input value={name} onChange={(e) => setName(e.target.value)} placeholder="New customer" />
         <button type="submit">Add</button>
+        <ErrorText error={addError} />
       </form>
     </>
   );

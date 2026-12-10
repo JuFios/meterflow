@@ -625,6 +625,8 @@ Defects found in the starter code. Each one has a test that failed on the starte
 Defects too small for their own entry above:
 
 - `GET /v1/customers/:id/usage` without `from`/`to`, or with values JavaScript could not parse, answered 500, and `POST /v1/invoices/run` with a month such as `2026-13` passed the format check and failed with 500. Both now answer 400 (`apps/api/test/integration/usage-query.spec.ts`).
+- The dashboard's API client returned the body of any answer without looking at its status, so an error body reached code that expected a list and the page crashed (`.map` of an object); a network failure was an unhandled rejection. Errors now become an error state with the API's message and a retry, and 401 says the key was rejected (`apps/web/test/api.spec.ts`, `apps/web/test/customers.spec.tsx`).
+- The dashboard formatted amounts with `Number(cents) / 100`, a binary float, so an amount beyond 2^53 cents was shown wrong (`9007199254740993` cents as $90071992547409.92). Amounts are now formatted from the decimal string with `BigInt` arithmetic (`apps/web/test/format.spec.ts`).
 
 ## Changed tests
 

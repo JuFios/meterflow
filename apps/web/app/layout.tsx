@@ -1,5 +1,7 @@
 import type { ReactNode } from 'react';
 import Link from 'next/link';
+import { KeyBar } from './lib/key-bar';
+import { KeyScope } from './lib/key-scope';
 
 export const metadata = { title: 'MeterFlow' };
 
@@ -11,8 +13,11 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           <Link href="/">Customers</Link>
           <Link href="/invoices">Invoices</Link>
           <Link href="/webhooks">Webhooks</Link>
+          <KeyBar />
         </nav>
-        <main style={{ maxWidth: 820, margin: '0 auto', padding: 16 }}>{children}</main>
+        <main style={{ maxWidth: 820, margin: '0 auto', padding: 16 }}>
+          <KeyScope>{children}</KeyScope>
+        </main>
       </body>
     </html>
   );
