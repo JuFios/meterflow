@@ -29,6 +29,7 @@ import type { TokenBucketLimiter } from './rate-limit';
 import { ReconciliationService } from './reconciliation.service';
 import { SubscriptionsService } from './subscriptions.service';
 import { TenantRateLimitGuard } from './tenant-rate-limit.guard';
+import { isPrintableText } from './text';
 import { DeliveryStatus, WebhookDeliveriesService } from './webhook-deliveries.service';
 import { WebhooksService } from './webhooks.service';
 
@@ -38,7 +39,9 @@ export const MAX_BATCH_EVENTS = 1000;
 const INVOICE_ID = /^[1-9]\d{0,17}$/;
 const DELIVERY_ID = /^[1-9]\d{0,17}$/;
 const KEYSET_ID = /^\d{1,18}$/;
-const DELIVERY_STATUSES: readonly string[] = ['pending', 'succeeded', 'dead'];
+const DELIVERY_STATUSES: readonly string[] = ['pending', 'succeeded', 'dead', 'cancelled'];
+// The list has always answered the newest 200 documents; that stays the default page.
+const INVOICES_MAX_LIMIT = 200;
 const DELIVERIES_DEFAULT_LIMIT = 50;
 const DELIVERIES_MAX_LIMIT = 100;
 
@@ -49,6 +52,27 @@ const LAST_MONTH = '9999-11';
 
 function isBillableMonth(month: string): boolean {
   return MONTH.test(month) && month >= FIRST_MONTH && month <= LAST_MONTH;
+}
+
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const MAX_DAILY_RANGE_DAYS = 366;
+const MS_PER_DAY = 86_400_000;
+
+/** The time of the UTC midnight that starts the calendar date `text`, or null if `text` is no real date. */
+function dayStart(text: unknown): number | null {
+  if (typeof text !== 'string' || !DAY.test(text)) return null;
+  const [year, month, day] = text.split('-').map(Number);
+  const ms = Date.UTC(year, month - 1, day);
+  const back = new Date(ms);
+  if (back.getUTCFullYear() !== year || back.getUTCMonth() !== month - 1 || back.getUTCDate() !== day) return null;
+  return ms;
+}
+
+function isDayRange(from: unknown, to: unknown): boolean {
+  const start = dayStart(from);
+  const end = dayStart(to);
+  if (start === null || end === null || start >= end) return false;
+  return (end - start) / MS_PER_DAY <= MAX_DAILY_RANGE_DAYS;
 }
 
 @Controller('v1')
@@ -104,8 +128,11 @@ export class ApiController {
 
   @Post('customers')
   async createCustomer(@Req() req: TenantRequest, @Body() body: { name?: string }) {
-    if (typeof body?.name !== 'string' || !body.name) throw new BadRequestException('name required');
-    return this.customersService.create(req.tenantId, body.name);
+    const name = body?.name;
+    if (!isPrintableText(name, 1, 200)) {
+      throw new BadRequestException('name must be 1 to 200 characters without control characters');
+    }
+    return this.customersService.create(req.tenantId, name);
   }
 
   @Get('customers/:id')
@@ -120,6 +147,20 @@ export class ApiController {
       throw new BadRequestException('from and to must be RFC 3339 instants with an offset, from < to');
     }
     return this.events.usage(req.tenantId, id, from, to);
+  }
+
+  @Get('customers/:id/usage/daily')
+  async dailyUsage(
+    @Req() req: TenantRequest,
+    @Param('id') id: string,
+    @Query('from') from: unknown,
+    @Query('to') to: unknown,
+  ) {
+    await this.customersService.get(req.tenantId, id);
+    if (!isDayRange(from, to)) {
+      throw new BadRequestException('from and to must be dates YYYY-MM-DD, from < to, at most 366 days apart');
+    }
+    return { days: await this.events.dailyUsage(req.tenantId, id, from as string, to as string) };
   }
 
   @Get('plans')
@@ -157,8 +198,16 @@ export class ApiController {
   }
 
   @Get('invoices')
-  listInvoices(@Req() req: TenantRequest) {
-    return this.invoices.list(req.tenantId);
+  listInvoices(@Req() req: TenantRequest, @Query('before') before: unknown, @Query('limit') limit: unknown) {
+    if (before !== undefined && (typeof before !== 'string' || !KEYSET_ID.test(before))) {
+      throw new BadRequestException('before must be an invoice id');
+    }
+    let count = INVOICES_MAX_LIMIT;
+    if (limit !== undefined) {
+      count = typeof limit === 'string' && /^\d{1,3}$/.test(limit) ? Number(limit) : 0;
+      if (count < 1 || count > INVOICES_MAX_LIMIT) throw new BadRequestException('limit must be 1 to 200');
+    }
+    return this.invoices.list(req.tenantId, { before: before as string | undefined, limit: count });
   }
 
   @Get('invoices/:id')
@@ -194,6 +243,16 @@ export class ApiController {
     if (!DELIVERY_ID.test(id)) throw new NotFoundException();
     const result = await this.webhooks.rotateSecret(req.tenantId, id);
     if (result === null) throw new NotFoundException();
+    if (result === 'disabled') throw new ConflictException('endpoint is disabled');
+    return result;
+  }
+
+  @Post('webhooks/:id/disable')
+  @HttpCode(200)
+  async disableWebhook(@Req() req: TenantRequest, @Param('id') id: string) {
+    if (!DELIVERY_ID.test(id)) throw new NotFoundException();
+    const result = await this.webhooks.disableEndpoint(req.tenantId, id);
+    if (result === null) throw new NotFoundException();
     return result;
   }
 
@@ -211,7 +270,7 @@ export class ApiController {
     @Query('limit') limit: unknown,
   ) {
     if (status !== undefined && (typeof status !== 'string' || !DELIVERY_STATUSES.includes(status))) {
-      throw new BadRequestException('status must be pending, succeeded or dead');
+      throw new BadRequestException('status must be pending, succeeded, dead or cancelled');
     }
     if (endpointId !== undefined && (typeof endpointId !== 'string' || !KEYSET_ID.test(endpointId))) {
       throw new BadRequestException('endpointId must be an id');
@@ -248,13 +307,14 @@ export class ApiController {
     const result = await this.deliveries.retry(req.tenantId, id);
     if (result === 'not_found') throw new NotFoundException();
     if (result === 'not_dead') throw new ConflictException('only a dead delivery can be retried');
+    if (result === 'endpoint_disabled') throw new ConflictException('endpoint is disabled');
     return result;
   }
 
   @Post('api-keys')
   createApiKey(@Req() req: TenantRequest, @Body() body: { name?: unknown }) {
     const name = body?.name;
-    if (name !== undefined && !isValidKeyName(name)) {
+    if (name !== undefined && !isPrintableText(name, 0, 100)) {
       throw new BadRequestException('name must be a string of at most 100 characters without control characters');
     }
     return this.apiKeys.create(req.tenantId, name ?? '');
@@ -270,13 +330,4 @@ export class ApiController {
   revokeApiKey(@Req() req: TenantRequest, @Param('id') id: string) {
     return this.apiKeys.revoke(req.tenantId, id);
   }
-}
-
-function isValidKeyName(name: unknown): name is string {
-  if (typeof name !== 'string' || name.length > 100) return false;
-  for (let i = 0; i < name.length; i++) {
-    const code = name.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return false;
-  }
-  return true;
 }

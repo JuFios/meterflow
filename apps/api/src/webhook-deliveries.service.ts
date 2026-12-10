@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Db } from './db';
 
-export type DeliveryStatus = 'pending' | 'succeeded' | 'dead';
+export type DeliveryStatus = 'pending' | 'succeeded' | 'dead' | 'cancelled';
 
 export interface DeliveryFilter {
   status?: DeliveryStatus;
@@ -31,7 +31,11 @@ export interface AttemptView {
   error: string | null;
 }
 
-export type RetryResult = 'not_found' | 'not_dead' | { id: string; status: 'pending'; nextAttemptAt: string };
+export type RetryResult =
+  | 'not_found'
+  | 'not_dead'
+  | 'endpoint_disabled'
+  | { id: string; status: 'pending'; nextAttemptAt: string };
 
 interface DeliveryRow {
   id: string;
@@ -133,16 +137,31 @@ export class WebhookDeliveriesService {
 
   /**
    * Makes a dead delivery pending again with a fresh attempt budget, due now. The last error and status are cleared:
-   * they belong to the attempts before the retry, which the attempt log keeps.
+   * they belong to the attempts before the retry, which the attempt log keeps. A delivery of a disabled endpoint is
+   * not retried (`endpoint_disabled`). The retry takes the endpoint's lock, the one a disable holds, so it sees a
+   * disable that is in flight instead of retrying behind its back.
    */
   async retry(tenantId: string, deliveryId: string): Promise<RetryResult> {
     return this.db.withTenant(tenantId, async (q) => {
+      const target = await q.query<{ endpoint_id: string }>(
+        'SELECT endpoint_id FROM webhook_deliveries WHERE tenant_id = $1 AND id = $2',
+        [tenantId, deliveryId],
+      );
+      if (target.rows.length === 0) return 'not_found';
+      await q.query(`SELECT pg_advisory_xact_lock(hashtextextended('webhook_endpoints/' || $1 || '/' || $2, 0))`, [
+        tenantId,
+        String(target.rows[0].endpoint_id),
+      ]);
+      const endpoint = await q.query<{ disabled: boolean }>(
+        'SELECT disabled_at IS NOT NULL AS disabled FROM webhook_endpoints WHERE tenant_id = $1 AND id = $2',
+        [tenantId, target.rows[0].endpoint_id],
+      );
       const { rows } = await q.query<{ id: string; next_attempt_at: Date }>(
         `UPDATE webhook_deliveries
             SET status = 'pending', attempts = 0, next_attempt_at = now(), last_error = NULL, http_status = NULL
-          WHERE tenant_id = $1 AND id = $2 AND status = 'dead'
+          WHERE tenant_id = $1 AND id = $2 AND status = 'dead' AND NOT $3::boolean
           RETURNING id, next_attempt_at`,
-        [tenantId, deliveryId],
+        [tenantId, deliveryId, endpoint.rows[0].disabled],
       );
       if (rows.length > 0) {
         return {
@@ -151,11 +170,11 @@ export class WebhookDeliveriesService {
           nextAttemptAt: rows[0].next_attempt_at.toISOString(),
         };
       }
-      const found = await q.query('SELECT 1 FROM webhook_deliveries WHERE tenant_id = $1 AND id = $2', [
-        tenantId,
-        deliveryId,
-      ]);
-      return found.rows.length === 0 ? 'not_found' : 'not_dead';
+      const found = await q.query<{ status: string }>(
+        'SELECT status FROM webhook_deliveries WHERE tenant_id = $1 AND id = $2',
+        [tenantId, deliveryId],
+      );
+      return found.rows[0].status === 'dead' && endpoint.rows[0].disabled ? 'endpoint_disabled' : 'not_dead';
     });
   }
 }

@@ -23,3 +23,18 @@ export async function freePort(): Promise<number> {
   await new Promise<void>((resolve) => probe.close(() => resolve()));
   return port;
 }
+
+/**
+ * Starts something that listens on a port chosen by `freePort`, choosing again if the port was taken in the
+ * meantime: between the probe closing and the server listening, another test process may bind the same port.
+ */
+export async function onFreePort<T>(start: (port: number) => Promise<T>): Promise<{ port: number; value: T }> {
+  for (let attempt = 1; ; attempt++) {
+    const port = await freePort();
+    try {
+      return { port, value: await start(port) };
+    } catch (err) {
+      if (attempt >= 5 || !/EADDRINUSE/.test(String((err as Error)?.message))) throw err;
+    }
+  }
+}

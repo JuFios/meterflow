@@ -176,6 +176,20 @@ const matrix: MatrixRow[] = [
     },
   },
   {
+    name: "GET another tenant's customer daily usage is 404, identical to an unknown one",
+    check: async ({ api, acme }) => {
+      const query = 'from=2026-11-01&to=2026-12-01';
+      const foreign = await api.request('GET', `/v1/customers/${acme.customer}/usage/daily?${query}`, {
+        key: DEMO_KEYS.globex,
+      });
+      const missing = await api.request('GET', `/v1/customers/${randomUUID()}/usage/daily?${query}`, {
+        key: DEMO_KEYS.globex,
+      });
+      expect(foreign.status).toBe(404);
+      expect(foreign.body).toEqual(missing.body);
+    },
+  },
+  {
     name: "GET another tenant's invoice is 404, identical to an unused id",
     check: async ({ api, acme }) => {
       const foreign = await api.request('GET', `/v1/invoices/${acme.invoice}`, {
@@ -368,6 +382,19 @@ const matrix: MatrixRow[] = [
       expect(after.rows).toHaveLength(1);
       expect(after.rows[0].expires_at).toBeNull();
       expect(after.rows[0].id).toBe(before.rows[0].id);
+    },
+  },
+  {
+    name: "another tenant's endpoint cannot be disabled",
+    check: async ({ api, db, acme }) => {
+      const foreign = await api.request('POST', `/v1/webhooks/${acme.webhook}/disable`, { key: DEMO_KEYS.globex });
+      const missing = await api.request('POST', '/v1/webhooks/999999/disable', { key: DEMO_KEYS.globex });
+      expect(foreign.status).toBe(404);
+      expect(foreign.body).toEqual(missing.body);
+      const { rows } = await db.pool.query('SELECT disabled_at FROM webhook_endpoints WHERE id = $1', [acme.webhook]);
+      expect(rows).toEqual([{ disabled_at: null }]);
+      const delivery = await db.pool.query('SELECT status FROM webhook_deliveries WHERE id = $1', [acme.delivery]);
+      expect(delivery.rows).toEqual([{ status: 'pending' }]);
     },
   },
   {

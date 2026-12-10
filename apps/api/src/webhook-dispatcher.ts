@@ -107,6 +107,7 @@ interface ClaimedDelivery {
 
 interface SecretRow {
   url: string;
+  disabled: boolean;
   /** The secret without an expiry; at most one per endpoint. */
   current: boolean;
   ciphertext: Buffer;
@@ -274,7 +275,29 @@ export class WebhookDispatcher implements OnModuleInit, OnModuleDestroy {
   private async attempt(delivery: ClaimedDelivery): Promise<void> {
     const started = performance.now();
     const outcome = await this.send(delivery);
+    if (outcome === 'cancelled') return this.cancel(delivery);
     await this.record(delivery, outcome, Math.round(performance.now() - started));
+  }
+
+  /**
+   * Cancels, without sending, a delivery whose endpoint was disabled after the delivery was written (its message
+   * committed while the disable was in flight). Nothing was sent, so no attempt is logged. Only while this
+   * dispatcher holds the lease, like any result.
+   */
+  private async cancel(delivery: ClaimedDelivery): Promise<void> {
+    const result = await this.workerDb.withTenant(delivery.tenant_id, (q) =>
+      q.query(
+        `UPDATE webhook_deliveries SET status = 'cancelled', lease_token = NULL, lease_expires_at = NULL
+          WHERE tenant_id = $1 AND id = $2 AND lease_token = $3`,
+        [delivery.tenant_id, delivery.id, delivery.lease_token],
+      ),
+    );
+    if (result.rowCount === 0) return;
+    this.metrics.deliveries.inc({ outcome: 'cancelled' });
+    this.logger.log({
+      msg: `delivery ${delivery.id} cancelled: endpoint ${delivery.endpoint_id} is disabled`,
+      tenantId: delivery.tenant_id,
+    });
   }
 
   /**
@@ -282,19 +305,23 @@ export class WebhookDispatcher implements OnModuleInit, OnModuleDestroy {
    * with both, so receivers holding either secret can verify it. Null when the current secret is missing, cannot be
    * decrypted or is empty; the message is then not sent at all, rather than unsigned or signed with a key anyone
    * could compute. A previous secret that is unusable is left out, so rotating away from a broken secret works at
-   * once.
+   * once. 'disabled' when the endpoint was disabled after the delivery was written.
    */
-  private async endpoint(delivery: ClaimedDelivery): Promise<{ url: string; secrets: string[] } | null> {
+  private async endpoint(delivery: ClaimedDelivery): Promise<{ url: string; secrets: string[] } | 'disabled' | null> {
     const { rows } = await this.workerDb.withTenant(delivery.tenant_id, (q) =>
       q.query<SecretRow>(
-        `SELECT e.url, s.ciphertext, s.nonce, s.auth_tag, s.expires_at IS NULL AS current
+        `SELECT e.url, e.disabled_at IS NOT NULL AS disabled,
+                s.ciphertext, s.nonce, s.auth_tag, s.ciphertext IS NOT NULL AND s.expires_at IS NULL AS current
            FROM webhook_endpoints e
-           JOIN webhook_secrets s ON s.tenant_id = e.tenant_id AND s.endpoint_id = e.id
-          WHERE e.tenant_id = $1 AND e.id = $2 AND (s.expires_at IS NULL OR s.expires_at > now())
+           LEFT JOIN webhook_secrets s ON s.tenant_id = e.tenant_id AND s.endpoint_id = e.id
+                                      AND (s.expires_at IS NULL OR s.expires_at > now())
+          WHERE e.tenant_id = $1 AND e.id = $2
           ORDER BY s.expires_at DESC NULLS FIRST`,
         [delivery.tenant_id, delivery.endpoint_id],
       ),
     );
+    // Checked before the secrets: disabling an endpoint also expires them.
+    if (rows.length > 0 && rows[0].disabled) return 'disabled';
     if (rows.length === 0 || !rows[0].current) return null;
     const secrets: string[] = [];
     for (const row of rows) {
@@ -314,8 +341,9 @@ export class WebhookDispatcher implements OnModuleInit, OnModuleDestroy {
     return { url: rows[0].url, secrets };
   }
 
-  private async send(delivery: ClaimedDelivery): Promise<Outcome> {
+  private async send(delivery: ClaimedDelivery): Promise<Outcome | 'cancelled'> {
     const endpoint = await this.endpoint(delivery);
+    if (endpoint === 'disabled') return 'cancelled';
     if (endpoint === null) {
       this.logger.warn({
         msg: `webhook endpoint ${delivery.endpoint_id}: secret cannot be decrypted, delivery skipped`,
@@ -405,7 +433,7 @@ export class WebhookDispatcher implements OnModuleInit, OnModuleDestroy {
     });
     if (result.rowCount === 0) {
       this.logger.warn({
-        msg: `delivery ${delivery.id}: lease expired before the result was recorded; result dropped`,
+        msg: `delivery ${delivery.id}: lease expired or delivery cancelled before the result was recorded; dropped`,
         tenantId: delivery.tenant_id,
       });
     } else if (outcome.ok) {

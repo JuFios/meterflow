@@ -69,12 +69,15 @@ export async function seedDemo(pool: Pool): Promise<void> {
     `INSERT INTO customers (id, tenant_id, name) VALUES ($1, $2, 'Acme Rockets'), ($3, $4, 'Globex Labs') ON CONFLICT DO NOTHING`,
     [DEMO.acmeCustomer, DEMO.acme, DEMO.globexCustomer, DEMO.globex],
   );
-  const { rowCount } = await pool.query(`SELECT 1 FROM subscriptions WHERE tenant_id = $1`, [DEMO.acme]);
-  if (!rowCount) {
+  for (const [tenantId, customerId] of [
+    [DEMO.acme, DEMO.acmeCustomer],
+    [DEMO.globex, DEMO.globexCustomer],
+  ]) {
     await pool.query(
-      `INSERT INTO subscriptions (tenant_id, customer_id, plan_id, started_at) VALUES
-         ($1, $2, 'starter', '2026-01-01T00:00:00Z'), ($3, $4, 'starter', '2026-01-01T00:00:00Z')`,
-      [DEMO.acme, DEMO.acmeCustomer, DEMO.globex, DEMO.globexCustomer],
+      `INSERT INTO subscriptions (tenant_id, customer_id, plan_id, started_at)
+       SELECT $1, $2, 'starter', '2026-01-01T00:00:00Z'
+       WHERE NOT EXISTS (SELECT 1 FROM subscriptions WHERE tenant_id = $1)`,
+      [tenantId, customerId],
     );
   }
 }

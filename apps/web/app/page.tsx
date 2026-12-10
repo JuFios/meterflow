@@ -1,7 +1,11 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import Link from 'next/link';
+import { useState } from 'react';
 import { api } from './api';
+import { useAction } from './lib/action';
+import { ErrorText, ResourceView } from './lib/states';
+import { useResource } from './lib/use-resource';
 
 interface Customer {
   id: string;
@@ -9,44 +13,39 @@ interface Customer {
 }
 
 export default function CustomersPage() {
-  const [key, setKey] = useState('');
-  const [customers, setCustomers] = useState<Customer[]>([]);
+  const customers = useResource<Customer[]>('/v1/customers');
   const [name, setName] = useState('');
-
-  const load = () => api<Customer[]>('/v1/customers').then(setCustomers);
-
-  useEffect(() => {
-    setKey(localStorage.getItem('mf_key') ?? '');
-    void load();
-  }, []);
+  const add = useAction(async () => {
+    await api('/v1/customers', { method: 'POST', body: JSON.stringify({ name }) });
+    setName('');
+    customers.reload();
+  });
 
   return (
     <>
       <h1>Customers</h1>
-      <input
-        value={key}
-        placeholder="API key"
-        onChange={(e) => {
-          setKey(e.target.value);
-          localStorage.setItem('mf_key', e.target.value);
-        }}
-      />
-      <button onClick={() => void load()}>Reload</button>
-      <ul>
-        {customers.map((c) => (
-          <li key={c.id} dangerouslySetInnerHTML={{ __html: c.name }} />
-        ))}
-      </ul>
+      <ResourceView resource={customers} isEmpty={(list) => list.length === 0} empty={<p>No customers yet.</p>}>
+        {(list) => (
+          <ul>
+            {list.map((c) => (
+              <li key={c.id} style={{ overflowWrap: 'anywhere' }}>
+                <Link href={`/customers/${encodeURIComponent(c.id)}`}>{c.name}</Link>
+              </li>
+            ))}
+          </ul>
+        )}
+      </ResourceView>
       <form
-        onSubmit={async (e) => {
+        onSubmit={(e) => {
           e.preventDefault();
-          await api('/v1/customers', { method: 'POST', body: JSON.stringify({ name }) });
-          setName('');
-          void load();
+          void add.run();
         }}
       >
         <input value={name} onChange={(e) => setName(e.target.value)} placeholder="New customer" />
-        <button type="submit">Add</button>
+        <button type="submit" disabled={add.pending}>
+          Add
+        </button>
+        <ErrorText error={add.error} />
       </form>
     </>
   );

@@ -159,3 +159,11 @@ SELECT d.id, d.endpoint_id, o.webhook_id, o.type, d.status, d.attempts, d.next_a
  WHERE d.tenant_id = '00000000-0000-4000-8000-00000000a000' AND d.status = 'dead'
  ORDER BY d.id DESC
  LIMIT 50;
+
+\echo '== Q8 daily usage of one customer for a month (GET usage/daily, the dashboard chart)'
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF)
+SELECT to_char(day, 'YYYY-MM-DD') AS day, meter, trim_scale(quantity)::text AS quantity
+  FROM usage_daily
+ WHERE tenant_id = '00000000-0000-4000-8000-00000000a000' AND customer_id = md5('bench-acme-1')::uuid
+   AND day >= '2026-11-01'::date AND day < '2026-12-01'::date
+ ORDER BY day, meter;

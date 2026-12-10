@@ -8,7 +8,7 @@ import { MAX_ATTEMPTS } from '../../src/webhook-dispatcher';
 import { TestDispatcher, startDispatcher } from './support/dispatcher';
 import { TestApi, startTestApi } from './support/http';
 import { DEMO_KEYS } from './support/keys';
-import { freePort, get } from './support/net';
+import { get, onFreePort } from './support/net';
 import { Receiver, startReceiver } from './support/receiver';
 import { TestDatabase, createTestDatabase } from './support/test-db';
 
@@ -140,11 +140,13 @@ describe('worker metrics', () => {
   });
 
   it('serves /metrics on its own port and nothing else', async () => {
-    const port = await freePort();
     const metrics = new WorkerMetrics();
     metrics.trackOutbox(() => readOutboxStats(db.worker));
-    const server = new MetricsServer(metrics.registry, { port }, 'WORKER_METRICS_PORT');
-    await server.onModuleInit();
+    const { port, value: server } = await onFreePort(async (free) => {
+      const started = new MetricsServer(metrics.registry, { port: free }, 'WORKER_METRICS_PORT');
+      await started.onModuleInit();
+      return started;
+    });
     try {
       const ok = await get(port, '/metrics');
       expect(ok.status).toBe(200);
