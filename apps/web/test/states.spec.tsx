@@ -16,7 +16,7 @@ const busy = { status: 500, body: { message: 'database busy' } };
 
 describe('screen states', () => {
   it('the invoices page shows loading, then the error', async () => {
-    mockApi({ 'GET /v1/invoices': busy });
+    mockApi({ 'GET /v1/invoices?limit=50': busy });
     render(<InvoicesPage />);
     expect(screen.getByRole('status')).toBeTruthy();
     expect((await screen.findByRole('alert')).textContent).toContain('database busy');

@@ -1,5 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import { setApiKey } from '../app/api';
 import InvoicesPage from '../app/invoices/page';
+import { KeyScope } from '../app/lib/key-scope';
 import { mockApi } from './support/fetch';
 
 beforeEach(() => sessionStorage.setItem('mf_key', 'k'));
@@ -31,7 +33,7 @@ const customers = { body: [{ id: 'c1', name: 'Acme' }] };
 
 describe('invoices page', () => {
   it('shows customer names, kinds, periods and totals', async () => {
-    mockApi({ 'GET /v1/invoices': { body: list }, 'GET /v1/customers': customers });
+    mockApi({ 'GET /v1/invoices?limit=50': { body: list }, 'GET /v1/customers': customers });
     render(<InvoicesPage />);
     expect(await screen.findByText('Acme')).toBeTruthy();
     expect(screen.getByText('c-unknown')).toBeTruthy();
@@ -43,13 +45,13 @@ describe('invoices page', () => {
   });
 
   it('shows the empty state', async () => {
-    mockApi({ 'GET /v1/invoices': { body: [] }, 'GET /v1/customers': customers });
+    mockApi({ 'GET /v1/invoices?limit=50': { body: [] }, 'GET /v1/customers': customers });
     render(<InvoicesPage />);
     expect(await screen.findByText('No invoices yet.')).toBeTruthy();
   });
 
   it('rejects a malformed month without a request', async () => {
-    const calls = mockApi({ 'GET /v1/invoices': { body: [] }, 'GET /v1/customers': customers });
+    const calls = mockApi({ 'GET /v1/invoices?limit=50': { body: [] }, 'GET /v1/customers': customers });
     render(<InvoicesPage />);
     await screen.findByText('No invoices yet.');
     fireEvent.change(screen.getByLabelText('Month'), { target: { value: '2026-13' } });
@@ -59,7 +61,7 @@ describe('invoices page', () => {
   });
 
   it('defaults the month to the previous UTC month', async () => {
-    mockApi({ 'GET /v1/invoices': { body: [] }, 'GET /v1/customers': customers });
+    mockApi({ 'GET /v1/invoices?limit=50': { body: [] }, 'GET /v1/customers': customers });
     render(<InvoicesPage />);
     const now = new Date();
     const prev = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
@@ -70,7 +72,7 @@ describe('invoices page', () => {
 
   it('shows the API message of a failed run', async () => {
     mockApi({
-      'GET /v1/invoices': { body: [] },
+      'GET /v1/invoices?limit=50': { body: [] },
       'GET /v1/customers': customers,
       'POST /v1/invoices/run': { status: 400, body: { message: 'month must be YYYY-MM and not in the future' } },
     });
@@ -82,7 +84,7 @@ describe('invoices page', () => {
 
   it('summarises a successful run and reloads the list', async () => {
     const calls = mockApi({
-      'GET /v1/invoices': [{ body: [] }, { body: list }],
+      'GET /v1/invoices?limit=50': [{ body: [] }, { body: list }],
       'GET /v1/customers': customers,
       'POST /v1/invoices/run': {
         status: 201,
@@ -102,12 +104,57 @@ describe('invoices page', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Run billing' }));
     expect(await screen.findByText('1 issued, 0 drafts, 1 already issued, 1 adjustments')).toBeTruthy();
     expect(await screen.findByText('Acme')).toBeTruthy();
-    expect(calls.filter((c) => c.path === '/v1/invoices')).toHaveLength(2);
+    expect(calls.filter((c) => c.path === '/v1/invoices?limit=50')).toHaveLength(2);
+  });
+
+  it('loads older documents with the id of the last one and appends them', async () => {
+    const page = (from: number, count: number) =>
+      Array.from({ length: count }, (_, i) => invoice({ id: String(from - i) }));
+    const calls = mockApi({
+      'GET /v1/invoices?limit=50': { body: page(100, 50) },
+      'GET /v1/invoices?before=51&limit=50': { body: page(50, 2) },
+      'GET /v1/customers': customers,
+    });
+    render(<InvoicesPage />);
+    await screen.findByRole('link', { name: '#100' });
+    fireEvent.click(screen.getByRole('button', { name: 'Older' }));
+    await screen.findByRole('link', { name: '#49' });
+    expect(calls.some((c) => c.path === '/v1/invoices?before=51&limit=50')).toBe(true);
+    expect(screen.getByRole('link', { name: '#100' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Older' })).toBeNull();
+  });
+
+  it('drops the older pages of the previous key when the key changes', async () => {
+    const page = (from: number, count: number) =>
+      Array.from({ length: count }, (_, i) => invoice({ id: String(from - i) }));
+    mockApi({
+      'GET /v1/invoices?limit=50': [{ body: page(200, 50) }, { body: [invoice({ id: '5' })] }],
+      'GET /v1/invoices?before=151&limit=50': { body: page(100, 1) },
+      'GET /v1/customers': customers,
+    });
+    render(
+      <KeyScope>
+        <InvoicesPage />
+      </KeyScope>,
+    );
+    await screen.findByRole('link', { name: '#200' });
+    fireEvent.click(screen.getByRole('button', { name: 'Older' }));
+    await screen.findByRole('link', { name: '#100' });
+    act(() => setApiKey('another tenant'));
+    await screen.findByRole('link', { name: '#5' });
+    expect(screen.queryByRole('link', { name: '#100' })).toBeNull();
+  });
+
+  it('has no Older button after a short page', async () => {
+    mockApi({ 'GET /v1/invoices?limit=50': { body: list }, 'GET /v1/customers': customers });
+    render(<InvoicesPage />);
+    await screen.findByText('Acme');
+    expect(screen.queryByRole('button', { name: 'Older' })).toBeNull();
   });
 
   it('sends one POST for a double click', async () => {
     const calls = mockApi({
-      'GET /v1/invoices': { body: [] },
+      'GET /v1/invoices?limit=50': { body: [] },
       'GET /v1/customers': customers,
       'POST /v1/invoices/run': { body: { month: '2026-11', invoiceIds: [], adjustmentIds: [], results: [] } },
     });

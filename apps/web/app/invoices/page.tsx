@@ -27,9 +27,13 @@ interface RunResult {
 }
 
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
+const PAGE_SIZE = 50;
+const LIST = `/v1/invoices?limit=${PAGE_SIZE}`;
 
 export default function InvoicesPage() {
-  const invoices = useResource<Invoice[]>('/v1/invoices');
+  const invoices = useResource<Invoice[]>(LIST);
+  const [older, setOlder] = useState<Invoice[]>([]);
+  const [exhausted, setExhausted] = useState(false);
   const customers = useResource<{ id: string; name: string }[]>('/v1/customers');
   const [month, setMonth] = useState(() => shiftMonth(currentMonth(), -1));
   const [formatError, setFormatError] = useState(false);
@@ -44,7 +48,16 @@ export default function InvoicesPage() {
       `${count('issued')} issued, ${count('draft')} drafts, ${count('already_issued')} already issued, ` +
         `${result.adjustmentIds.length} adjustments`,
     );
+    // New documents appear at the top: the list starts again from the first page.
+    setOlder([]);
+    setExhausted(false);
     invoices.reload();
+  });
+
+  const loadOlder = useAction(async (before: string) => {
+    const rows = await api<Invoice[]>(`/v1/invoices?before=${encodeURIComponent(before)}&limit=${PAGE_SIZE}`);
+    setOlder((current) => [...current, ...rows]);
+    setExhausted(rows.length < PAGE_SIZE);
   });
 
   const run = () => {
@@ -70,34 +83,50 @@ export default function InvoicesPage() {
       <ErrorText error={billing.error} />
       {summary && <p role="status">{summary}</p>}
       <ResourceView resource={invoices} isEmpty={(list) => list.length === 0} empty={<p>No invoices yet.</p>}>
-        {(list) => (
-          <table>
-            <thead>
-              <tr>
-                <th>Invoice</th>
-                <th>Customer</th>
-                <th>Period</th>
-                <th>Kind</th>
-                <th>Status</th>
-                <th style={{ textAlign: 'right' }}>Total</th>
-              </tr>
-            </thead>
-            <tbody>
-              {list.map((i) => (
-                <tr key={i.id}>
-                  <td>
-                    <Link href={`/invoices/${i.id}`}>#{i.id}</Link>
-                  </td>
-                  <td>{names.get(i.customer_id) ?? i.customer_id}</td>
-                  <td>{i.period_start.slice(0, 7)}</td>
-                  <td>{i.kind === 'adjustment' ? `adjustment #${i.seq} of #${i.adjusts_invoice_id}` : 'regular'}</td>
-                  <td>{i.status}</td>
-                  <td style={{ textAlign: 'right' }}>{formatCents(i.total_cents)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
+        {(firstPage) => {
+          const list = [...firstPage, ...older];
+          return (
+            <>
+              <table>
+                <thead>
+                  <tr>
+                    <th>Invoice</th>
+                    <th>Customer</th>
+                    <th>Period</th>
+                    <th>Kind</th>
+                    <th>Status</th>
+                    <th style={{ textAlign: 'right' }}>Total</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {list.map((i) => (
+                    <tr key={i.id}>
+                      <td>
+                        <Link href={`/invoices/${i.id}`}>#{i.id}</Link>
+                      </td>
+                      <td>{names.get(i.customer_id) ?? i.customer_id}</td>
+                      <td>{i.period_start.slice(0, 7)}</td>
+                      <td>
+                        {i.kind === 'adjustment' ? `adjustment #${i.seq} of #${i.adjusts_invoice_id}` : 'regular'}
+                      </td>
+                      <td>{i.status}</td>
+                      <td style={{ textAlign: 'right' }}>{formatCents(i.total_cents)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <ErrorText error={loadOlder.error} />
+              {!exhausted && firstPage.length >= PAGE_SIZE && (
+                <button
+                  disabled={loadOlder.pending}
+                  onClick={() => void loadOlder.run(String(list[list.length - 1].id))}
+                >
+                  Older
+                </button>
+              )}
+            </>
+          );
+        }}
       </ResourceView>
     </>
   );

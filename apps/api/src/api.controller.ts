@@ -40,6 +40,8 @@ const INVOICE_ID = /^[1-9]\d{0,17}$/;
 const DELIVERY_ID = /^[1-9]\d{0,17}$/;
 const KEYSET_ID = /^\d{1,18}$/;
 const DELIVERY_STATUSES: readonly string[] = ['pending', 'succeeded', 'dead', 'cancelled'];
+// The list has always answered the newest 200 documents; that stays the default page.
+const INVOICES_MAX_LIMIT = 200;
 const DELIVERIES_DEFAULT_LIMIT = 50;
 const DELIVERIES_MAX_LIMIT = 100;
 
@@ -196,8 +198,16 @@ export class ApiController {
   }
 
   @Get('invoices')
-  listInvoices(@Req() req: TenantRequest) {
-    return this.invoices.list(req.tenantId);
+  listInvoices(@Req() req: TenantRequest, @Query('before') before: unknown, @Query('limit') limit: unknown) {
+    if (before !== undefined && (typeof before !== 'string' || !KEYSET_ID.test(before))) {
+      throw new BadRequestException('before must be an invoice id');
+    }
+    let count = INVOICES_MAX_LIMIT;
+    if (limit !== undefined) {
+      count = typeof limit === 'string' && /^\d{1,3}$/.test(limit) ? Number(limit) : 0;
+      if (count < 1 || count > INVOICES_MAX_LIMIT) throw new BadRequestException('limit must be 1 to 200');
+    }
+    return this.invoices.list(req.tenantId, { before: before as string | undefined, limit: count });
   }
 
   @Get('invoices/:id')

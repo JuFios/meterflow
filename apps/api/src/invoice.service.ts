@@ -395,13 +395,15 @@ export class InvoiceService {
     });
   }
 
-  async list(tenantId: string) {
+  /** The tenant's documents, newest first, `limit` at a time; `before` is the id of the last one seen. */
+  async list(tenantId: string, page: { before?: string; limit: number }) {
     const { rows } = await this.db.withTenant(tenantId, (q) =>
       q.query(
         `SELECT id, customer_id, period_start, period_end, total_cents, status, issued_at, voided_at, kind,
                 adjusts_invoice_id, seq
-           FROM invoices WHERE tenant_id = $1 ORDER BY id DESC LIMIT 200`,
-        [tenantId],
+           FROM invoices WHERE tenant_id = $1 AND ($2::bigint IS NULL OR id < $2::bigint)
+          ORDER BY id DESC LIMIT $3`,
+        [tenantId, page.before ?? null, page.limit],
       ),
     );
     return rows;
