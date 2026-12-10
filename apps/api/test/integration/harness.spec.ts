@@ -1,8 +1,26 @@
 import { Pool } from 'pg';
 import { DEMO } from '../../src/seed';
+import { onFreePort } from './support/net';
 import { ADMIN_URL, TestDatabase, createTestDatabase, processTimeZone } from './support/test-db';
 
 describe('integration test harness', () => {
+  it('chooses another port when the chosen one was taken before the server listened', async () => {
+    const tried: number[] = [];
+    const { port, value } = await onFreePort(async (free) => {
+      tried.push(free);
+      if (tried.length === 1) throw new Error(`listen EADDRINUSE: address already in use 0.0.0.0:${free}`);
+      return 'started';
+    });
+    expect(tried).toHaveLength(2);
+    expect(port).toBe(tried[1]);
+    expect(value).toBe('started');
+    await expect(
+      onFreePort(async () => {
+        throw new Error('something else');
+      }),
+    ).rejects.toThrow('something else');
+  });
+
   it('creates an isolated database per call', async () => {
     const a = await createTestDatabase();
     const b = await createTestDatabase();

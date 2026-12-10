@@ -1,7 +1,7 @@
 import { Db } from '../../src/db';
 import { OpsController } from '../../src/ops.controller';
 import { DEMO, DEMO_KEYS, seedDemo } from '../../src/seed';
-import { freePort, get } from './support/net';
+import { get, onFreePort } from './support/net';
 import { TestApi, startTestApi } from './support/http';
 import { TestDatabase, createTestDatabase } from './support/test-db';
 
@@ -13,8 +13,7 @@ describe('readiness and metrics', () => {
   beforeEach(async () => {
     db = await createTestDatabase();
     await seedDemo(db.pool);
-    metricsPort = await freePort();
-    api = await startTestApi(db, { metricsPort });
+    ({ port: metricsPort, value: api } = await onFreePort((port) => startTestApi(db, { metricsPort: port })));
   });
 
   afterEach(async () => {
