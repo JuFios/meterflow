@@ -29,6 +29,7 @@ import type { TokenBucketLimiter } from './rate-limit';
 import { ReconciliationService } from './reconciliation.service';
 import { SubscriptionsService } from './subscriptions.service';
 import { TenantRateLimitGuard } from './tenant-rate-limit.guard';
+import { isPrintableText } from './text';
 import { DeliveryStatus, WebhookDeliveriesService } from './webhook-deliveries.service';
 import { WebhooksService } from './webhooks.service';
 
@@ -104,8 +105,11 @@ export class ApiController {
 
   @Post('customers')
   async createCustomer(@Req() req: TenantRequest, @Body() body: { name?: string }) {
-    if (typeof body?.name !== 'string' || !body.name) throw new BadRequestException('name required');
-    return this.customersService.create(req.tenantId, body.name);
+    const name = body?.name;
+    if (!isPrintableText(name, 1, 200)) {
+      throw new BadRequestException('name must be 1 to 200 characters without control characters');
+    }
+    return this.customersService.create(req.tenantId, name);
   }
 
   @Get('customers/:id')
@@ -254,7 +258,7 @@ export class ApiController {
   @Post('api-keys')
   createApiKey(@Req() req: TenantRequest, @Body() body: { name?: unknown }) {
     const name = body?.name;
-    if (name !== undefined && !isValidKeyName(name)) {
+    if (name !== undefined && !isPrintableText(name, 0, 100)) {
       throw new BadRequestException('name must be a string of at most 100 characters without control characters');
     }
     return this.apiKeys.create(req.tenantId, name ?? '');
@@ -270,13 +274,4 @@ export class ApiController {
   revokeApiKey(@Req() req: TenantRequest, @Param('id') id: string) {
     return this.apiKeys.revoke(req.tenantId, id);
   }
-}
-
-function isValidKeyName(name: unknown): name is string {
-  if (typeof name !== 'string' || name.length > 100) return false;
-  for (let i = 0; i < name.length; i++) {
-    const code = name.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return false;
-  }
-  return true;
 }
