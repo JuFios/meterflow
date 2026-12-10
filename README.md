@@ -628,6 +628,7 @@ Defects too small for their own entry above:
 - The dashboard's API client returned the body of any answer without looking at its status, so an error body reached code that expected a list and the page crashed (`.map` of an object); a network failure was an unhandled rejection. Errors now become an error state with the API's message and a retry, and 401 says the key was rejected (`apps/web/test/api.spec.ts`, `apps/web/test/customers.spec.tsx`).
 - The dashboard formatted amounts with `Number(cents) / 100`, a binary float, so an amount beyond 2^53 cents was shown wrong (`9007199254740993` cents as $90071992547409.92). Amounts are now formatted from the decimal string with `BigInt` arithmetic (`apps/web/test/format.spec.ts`).
 - `POST /v1/customers` with a name containing a NUL character answered 500 (Postgres refuses it in text); such names now get 400 like any name with a control character (`apps/api/test/integration/customers.spec.ts`).
+- The demo seed checked only Acme for existing subscriptions and then inserted them for both tenants, so a database where only Globex had lost its subscription was never repaired. Each demo tenant is now checked on its own (`apps/api/test/integration/seed.spec.ts`).
 
 ## Changed tests
 
