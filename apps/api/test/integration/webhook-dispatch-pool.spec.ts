@@ -62,6 +62,26 @@ describe('webhook dispatch slots', () => {
     return rows[0].n;
   }
 
+  async function succeededOf(tenantId: string): Promise<number> {
+    const { rows } = await db.pool.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM webhook_deliveries WHERE tenant_id = $1 AND status = 'succeeded'`,
+      [tenantId],
+    );
+    return rows[0].n;
+  }
+
+  // As if another dispatcher were sending the endpoint's `count` earliest deliveries now; `expired`: as if that
+  // dispatcher had died and the lease had run out.
+  const leaseEarliest = (endpointId: string, count: number, expired = false) =>
+    db.pool.query(
+      `UPDATE webhook_deliveries
+          SET lease_token = gen_random_uuid(), attempts = 1,
+              lease_expires_at = now() + CASE WHEN $3 THEN interval '-1 second' ELSE interval '1 hour' END
+        WHERE id IN (SELECT id FROM webhook_deliveries WHERE endpoint_id = $1
+                      ORDER BY next_attempt_at, id LIMIT $2)`,
+      [endpointId, count, expired],
+    );
+
   async function waitForSucceeded(endpointId: string, count: number, timeoutMs: number): Promise<number> {
     const started = Date.now();
     while ((await succeeded(endpointId)) < count) {
@@ -88,6 +108,103 @@ describe('webhook dispatch slots', () => {
     // Well before the stuck attempts reach their 5 s deadline.
     await waitForSucceeded(healthyId, 3, 2000);
     expect(stuck.maxOpen).toBe(2);
+  });
+
+  it("gives free slots to the tenant with the fewest deliveries in flight, before another tenant's older backlog", async () => {
+    const acmeReceiver = await receiver();
+    const globexReceiver = await receiver();
+    const busyId = await addEndpoint(DEMO_KEYS.acme, `${acmeReceiver.url}?endpoint=busy`);
+    const idleId = await addEndpoint(DEMO_KEYS.acme, `${acmeReceiver.url}?endpoint=idle`);
+    const globexId = await addEndpoint(DEMO_KEYS.globex, globexReceiver.url);
+    await queueMessages(DEMO.acme, 6);
+    await queueMessages(DEMO.globex, 2);
+    // Acme's twelve deliveries are due a minute before Globex's two, and two of them are in flight. Globex's two
+    // hold leases that expired, as if their dispatcher had died: nothing of Globex's is in flight.
+    await db.pool.query(
+      `UPDATE webhook_deliveries SET next_attempt_at = now() - interval '1 minute' WHERE tenant_id = $1`,
+      [DEMO.acme],
+    );
+    await leaseEarliest(busyId, 2);
+    await leaseEarliest(globexId, 2, true);
+
+    const d = await dispatcher({ batchSize: 3 });
+    await d.runOnce();
+
+    // Globex has nothing in flight, so both its deliveries come first; the third slot goes to Acme's idle endpoint.
+    expect(await succeeded(globexId)).toBe(2);
+    expect(await succeeded(idleId)).toBe(1);
+    expect(await succeeded(busyId)).toBe(0);
+  });
+
+  it("a tenant that arrives while another tenant's dead receivers hold every slot gets a slot as soon as they free", async () => {
+    const stuck = await receiver([{ hold: true }]);
+    const healthy = await receiver();
+    for (const n of [1, 2, 3]) await addEndpoint(DEMO_KEYS.acme, `${stuck.url}?endpoint=${n}`);
+    const healthyId = await addEndpoint(DEMO_KEYS.globex, healthy.url);
+    await queueMessages(DEMO.acme, 10);
+
+    const d = await dispatcher({ batchSize: 4, endpointConcurrency: 2, timeoutMs: 1000 });
+    d.startLoop();
+    await stuck.waitFor(4);
+    // Every slot is held; 26 of Acme's 30 deliveries are still due ahead of this one.
+    await queueMessages(DEMO.globex, 1);
+
+    // One attempt deadline and a claim, not the 7 s that Acme's backlog would take four slots at a time.
+    await waitForSucceeded(healthyId, 1, 4000);
+  });
+
+  it("a tenant's healthy endpoint does not wait for the backlog of the same tenant's dead endpoints", async () => {
+    const stuck = await receiver([{ hold: true }]);
+    const healthy = await receiver();
+    for (const n of [1, 2, 3]) await addEndpoint(DEMO_KEYS.acme, `${stuck.url}?endpoint=${n}`);
+    await queueMessages(DEMO.acme, 10);
+
+    const d = await dispatcher({ batchSize: 4, endpointConcurrency: 2, timeoutMs: 1000 });
+    d.startLoop();
+    await stuck.waitFor(4);
+    // The new message goes to the three dead endpoints and to the healthy one, behind 26 older deliveries.
+    const healthyId = await addEndpoint(DEMO_KEYS.acme, healthy.url);
+    await queueMessages(DEMO.acme, 1);
+
+    await waitForSucceeded(healthyId, 1, 4000);
+  });
+
+  it('a tenant without competitors fills every slot, however many it already has in flight', async () => {
+    const fast = await receiver();
+    const ids: string[] = [];
+    for (const n of [1, 2, 3]) ids.push(await addEndpoint(DEMO_KEYS.acme, `${fast.url}?endpoint=${n}`));
+    await queueMessages(DEMO.acme, 10);
+    // Six in flight, more than a whole batch: any cap per tenant below ten would leave slots empty.
+    for (const id of ids) await leaseEarliest(id, 2);
+
+    const d = await dispatcher({ batchSize: 4 });
+    await d.runOnce();
+
+    expect(await succeededOf(DEMO.acme)).toBe(4);
+  });
+
+  it('claims without JIT compilation, which would cost more than the claim itself', async () => {
+    const fast = await receiver();
+    await addEndpoint(DEMO_KEYS.acme, fast.url);
+    await queueMessages(DEMO.acme, 3);
+    // Records the claiming session's `jit` setting for every delivery it leases.
+    await db.pool.query(`
+      CREATE TABLE test_claim_jit (jit text NOT NULL);
+      CREATE FUNCTION test_record_jit() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $$
+      BEGIN
+        IF OLD.lease_token IS NULL AND NEW.lease_token IS NOT NULL THEN
+          INSERT INTO test_claim_jit VALUES (current_setting('jit'));
+        END IF;
+        RETURN NEW;
+      END $$;
+      CREATE TRIGGER test_record_jit BEFORE UPDATE ON webhook_deliveries
+        FOR EACH ROW EXECUTE FUNCTION test_record_jit();`);
+
+    const d = await dispatcher({ batchSize: 3 });
+    await d.runOnce();
+
+    const { rows } = await db.pool.query<{ jit: string }>('SELECT jit FROM test_claim_jit');
+    expect(rows.map((r) => r.jit)).toEqual(['off', 'off', 'off']);
   });
 
   it('refills a slot as soon as its attempt finishes, without waiting for the slowest one', async () => {

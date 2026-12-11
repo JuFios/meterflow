@@ -232,194 +232,250 @@ BEGIN
 (40 rows)
 
 COMMIT
+ schema_version 
+----------------
+             28
+(1 row)
+
 == Q6 webhook claim of 20 deliveries, cap 5 per endpoint (rolled back)
 PREPARE
 BEGIN
-                                                                                                  QUERY PLAN                                                                                                   
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Nested Loop (actual time=16.441..16.444 rows=0 loops=1)
-   Buffers: shared hit=674 read=44 dirtied=25
+SET
+                                                                                                              QUERY PLAN                                                                                                               
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Nested Loop (actual time=0.615..0.618 rows=0 loops=1)
+   Buffers: shared hit=555
    CTE endpoints
-     ->  Recursive Union (actual time=0.483..2.077 rows=5 loops=1)
-           Buffers: shared hit=463 read=44 dirtied=25
-           ->  Limit (actual time=0.481..0.481 rows=1 loops=1)
-                 Buffers: shared hit=92 read=34 dirtied=13
-                 ->  Index Only Scan using webhook_deliveries_endpoint_queue_idx on webhook_deliveries (actual time=0.478..0.478 rows=1 loops=1)
-                       Heap Fetches: 2550
-                       Buffers: shared hit=92 read=34 dirtied=13
-           ->  WorkTable Scan on endpoints e (actual time=0.318..0.318 rows=1 loops=5)
+     ->  Recursive Union (actual time=0.134..0.497 rows=5 loops=1)
+           Buffers: shared hit=275
+           ->  Limit (actual time=0.134..0.134 rows=1 loops=1)
+                 Buffers: shared hit=67
+                 ->  Index Only Scan using webhook_deliveries_endpoint_queue_idx on webhook_deliveries (actual time=0.134..0.134 rows=1 loops=1)
+                       Heap Fetches: 0
+                       Buffers: shared hit=67
+           ->  WorkTable Scan on endpoints e (actual time=0.072..0.072 rows=1 loops=5)
                  Filter: (endpoint_id IS NOT NULL)
                  Rows Removed by Filter: 0
-                 Buffers: shared hit=371 read=10 dirtied=12
+                 Buffers: shared hit=208
                  SubPlan 1
-                   ->  Limit (actual time=0.256..0.256 rows=1 loops=4)
-                         Buffers: shared hit=371 read=10 dirtied=12
-                         ->  Index Only Scan using webhook_deliveries_endpoint_queue_idx on webhook_deliveries d (actual time=0.244..0.244 rows=1 loops=4)
+                   ->  Limit (actual time=0.089..0.089 rows=1 loops=4)
+                         Buffers: shared hit=208
+                         ->  Index Only Scan using webhook_deliveries_endpoint_queue_idx on webhook_deliveries d (actual time=0.089..0.089 rows=1 loops=4)
                                Index Cond: (endpoint_id > e.endpoint_id)
-                               Heap Fetches: 7517
-                               Buffers: shared hit=371 read=10 dirtied=12
+                               Heap Fetches: 0
+                               Buffers: shared hit=208
    CTE due
-     ->  LockRows (actual time=16.438..16.440 rows=0 loops=1)
-           Buffers: shared hit=674 read=44 dirtied=25
-           ->  Nested Loop (actual time=16.438..16.439 rows=0 loops=1)
-                 Buffers: shared hit=674 read=44 dirtied=25
-                 ->  Subquery Scan on pick (actual time=16.437..16.439 rows=0 loops=1)
-                       Buffers: shared hit=674 read=44 dirtied=25
-                       ->  Limit (actual time=16.437..16.438 rows=0 loops=1)
-                             Buffers: shared hit=674 read=44 dirtied=25
-                             ->  Sort (actual time=2.217..2.218 rows=0 loops=1)
-                                   Sort Key: d_2.next_attempt_at, d_2.id
+     ->  LockRows (actual time=0.613..0.615 rows=0 loops=1)
+           Buffers: shared hit=555
+           ->  Nested Loop (actual time=0.612..0.615 rows=0 loops=1)
+                 Buffers: shared hit=555
+                 ->  Subquery Scan on pick (actual time=0.612..0.615 rows=0 loops=1)
+                       Buffers: shared hit=555
+                       ->  Limit (actual time=0.612..0.614 rows=0 loops=1)
+                             Buffers: shared hit=555
+                             ->  Sort (actual time=0.612..0.614 rows=0 loops=1)
+                                   Sort Key: ranked.tenant_load, ranked.endpoint_load, ranked.next_attempt_at, ranked.id
                                    Sort Method: quicksort  Memory: 25kB
-                                   Buffers: shared hit=674 read=44 dirtied=25
-                                   ->  Nested Loop (actual time=2.198..2.199 rows=0 loops=1)
-                                         Buffers: shared hit=671 read=44 dirtied=25
-                                         ->  Hash Left Join (actual time=0.502..2.100 rows=4 loops=1)
-                                               Hash Cond: (e_1.endpoint_id = b.endpoint_id)
-                                               Buffers: shared hit=466 read=44 dirtied=25
-                                               ->  CTE Scan on endpoints e_1 (actual time=0.485..2.081 rows=4 loops=1)
-                                                     Filter: (endpoint_id IS NOT NULL)
-                                                     Rows Removed by Filter: 1
-                                                     Buffers: shared hit=463 read=44 dirtied=25
-                                               ->  Hash (actual time=0.011..0.011 rows=0 loops=1)
-                                                     Buckets: 1024  Batches: 1  Memory Usage: 8kB
-                                                     Buffers: shared hit=3
-                                                     ->  Subquery Scan on b (actual time=0.011..0.011 rows=0 loops=1)
-                                                           Buffers: shared hit=3
-                                                           ->  GroupAggregate (actual time=0.010..0.010 rows=0 loops=1)
-                                                                 Group Key: webhook_deliveries_1.endpoint_id
-                                                                 Buffers: shared hit=3
-                                                                 ->  Sort (actual time=0.010..0.010 rows=0 loops=1)
-                                                                       Sort Key: webhook_deliveries_1.endpoint_id
-                                                                       Sort Method: quicksort  Memory: 25kB
-                                                                       Buffers: shared hit=3
-                                                                       ->  Index Scan using webhook_deliveries_leased_idx on webhook_deliveries webhook_deliveries_1 (actual time=0.007..0.007 rows=0 loops=1)
-                                                                             Index Cond: (lease_expires_at > now())
-                                                                             Buffers: shared hit=3
-                                         ->  Limit (actual time=0.023..0.023 rows=0 loops=4)
-                                               Buffers: shared hit=205
-                                               ->  Index Scan using webhook_deliveries_endpoint_queue_idx on webhook_deliveries d_2 (actual time=0.022..0.022 rows=0 loops=4)
-                                                     Index Cond: ((endpoint_id = e_1.endpoint_id) AND (next_attempt_at <= now()))
-                                                     Filter: ((attempts < 15) AND ((lease_expires_at IS NULL) OR (lease_expires_at <= now())))
-                                                     Buffers: shared hit=205
+                                   Buffers: shared hit=555
+                                   ->  Subquery Scan on ranked (actual time=0.601..0.603 rows=0 loops=1)
+                                         Buffers: shared hit=549
+                                         ->  WindowAgg (actual time=0.601..0.603 rows=0 loops=1)
+                                               Buffers: shared hit=549
+                                               ->  Sort (actual time=0.600..0.602 rows=0 loops=1)
+                                                     Sort Key: d_2.tenant_id, ((COALESCE(b.n, 0) + (row_number() OVER (?)))), d_2.next_attempt_at, d_2.id
+                                                     Sort Method: quicksort  Memory: 25kB
+                                                     Buffers: shared hit=549
+                                                     ->  Hash Left Join (actual time=0.591..0.592 rows=0 loops=1)
+                                                           Hash Cond: (d_2.tenant_id = t.tenant_id)
+                                                           Buffers: shared hit=546
+                                                           ->  Nested Loop (actual time=0.591..0.592 rows=0 loops=1)
+                                                                 Buffers: shared hit=546
+                                                                 ->  Hash Left Join (actual time=0.157..0.522 rows=4 loops=1)
+                                                                       Hash Cond: (e_1.endpoint_id = b.endpoint_id)
+                                                                       Buffers: shared hit=276
+                                                                       ->  CTE Scan on endpoints e_1 (actual time=0.136..0.499 rows=4 loops=1)
+                                                                             Filter: (endpoint_id IS NOT NULL)
+                                                                             Rows Removed by Filter: 1
+                                                                             Buffers: shared hit=275
+                                                                       ->  Hash (actual time=0.011..0.012 rows=0 loops=1)
+                                                                             Buckets: 1024  Batches: 1  Memory Usage: 8kB
+                                                                             Buffers: shared hit=1
+                                                                             ->  Subquery Scan on b (actual time=0.011..0.011 rows=0 loops=1)
+                                                                                   Buffers: shared hit=1
+                                                                                   ->  GroupAggregate (actual time=0.011..0.011 rows=0 loops=1)
+                                                                                         Group Key: webhook_deliveries_1.endpoint_id
+                                                                                         Buffers: shared hit=1
+                                                                                         ->  Sort (actual time=0.010..0.010 rows=0 loops=1)
+                                                                                               Sort Key: webhook_deliveries_1.endpoint_id
+                                                                                               Sort Method: quicksort  Memory: 25kB
+                                                                                               Buffers: shared hit=1
+                                                                                               ->  Index Scan using webhook_deliveries_leased_idx on webhook_deliveries webhook_deliveries_1 (actual time=0.006..0.006 rows=0 loops=1)
+                                                                                                     Index Cond: (lease_expires_at > now())
+                                                                                                     Buffers: shared hit=1
+                                                                 ->  Limit (actual time=0.017..0.017 rows=0 loops=4)
+                                                                       Buffers: shared hit=270
+                                                                       ->  WindowAgg (actual time=0.017..0.017 rows=0 loops=4)
+                                                                             Buffers: shared hit=270
+                                                                             ->  Index Scan using webhook_deliveries_endpoint_queue_idx on webhook_deliveries d_2 (actual time=0.016..0.016 rows=0 loops=4)
+                                                                                   Index Cond: ((endpoint_id = e_1.endpoint_id) AND (next_attempt_at <= now()))
+                                                                                   Filter: ((attempts < 15) AND ((lease_expires_at IS NULL) OR (lease_expires_at <= now())))
+                                                                                   Buffers: shared hit=270
+                                                           ->  Hash (never executed)
+                                                                 ->  Subquery Scan on t (never executed)
+                                                                       ->  GroupAggregate (never executed)
+                                                                             Group Key: webhook_deliveries_2.tenant_id
+                                                                             ->  Sort (never executed)
+                                                                                   Sort Key: webhook_deliveries_2.tenant_id
+                                                                                   ->  Index Scan using webhook_deliveries_leased_idx on webhook_deliveries webhook_deliveries_2 (never executed)
+                                                                                         Index Cond: (lease_expires_at > now())
                  ->  Index Scan using webhook_deliveries_pkey on webhook_deliveries d_1 (never executed)
                        Index Cond: (id = pick.id)
                        Filter: ((attempts < 15) AND (status = 'pending'::text) AND (next_attempt_at <= now()) AND ((lease_expires_at IS NULL) OR (lease_expires_at <= now())))
    CTE leased
-     ->  Update on webhook_deliveries d_3 (actual time=16.440..16.440 rows=0 loops=1)
-           Buffers: shared hit=674 read=44 dirtied=25
-           ->  Nested Loop (actual time=16.439..16.439 rows=0 loops=1)
-                 Buffers: shared hit=674 read=44 dirtied=25
-                 ->  CTE Scan on due (actual time=16.439..16.439 rows=0 loops=1)
-                       Buffers: shared hit=674 read=44 dirtied=25
+     ->  Update on webhook_deliveries d_3 (actual time=0.614..0.614 rows=0 loops=1)
+           Buffers: shared hit=555
+           ->  Nested Loop (actual time=0.613..0.613 rows=0 loops=1)
+                 Buffers: shared hit=555
+                 ->  CTE Scan on due (actual time=0.613..0.613 rows=0 loops=1)
+                       Buffers: shared hit=555
                  ->  Index Scan using webhook_deliveries_pkey on webhook_deliveries d_3 (never executed)
                        Index Cond: (id = due.id)
-   ->  CTE Scan on leased l (actual time=16.441..16.441 rows=0 loops=1)
-         Buffers: shared hit=674 read=44 dirtied=25
+   ->  CTE Scan on leased l (actual time=0.614..0.614 rows=0 loops=1)
+         Buffers: shared hit=555
    ->  Index Scan using outbox_tenant_id_id_key on outbox o (never executed)
          Index Cond: ((tenant_id = l.tenant_id) AND (id = l.outbox_id))
  Planning:
-   Buffers: shared hit=174 read=4
- Planning Time: 0.708 ms
- Execution Time: 17.848 ms
-(84 rows)
+   Buffers: shared hit=424 read=10
+ Planning Time: 1.168 ms
+ Execution Time: 0.803 ms
+(105 rows)
 
 ROLLBACK
 == Q6b the same claim with every pending delivery due (about 10,000 across 4 endpoints; rolled back)
 BEGIN
-UPDATE 10043
+UPDATE 9995
 ANALYZE
-                                                                                                  QUERY PLAN                                                                                                   
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Nested Loop (actual time=16.431..17.415 rows=20 loops=1)
-   Buffers: shared hit=1056 read=303 dirtied=81 written=258
+SET
+                                                                                                              QUERY PLAN                                                                                                               
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Nested Loop (actual time=0.574..1.478 rows=20 loops=1)
+   Buffers: shared hit=1403 read=116 dirtied=75 written=116
    CTE endpoints
-     ->  Recursive Union (actual time=0.212..1.497 rows=5 loops=1)
-           Buffers: shared hit=17 read=182 written=140
-           ->  Limit (actual time=0.211..0.211 rows=1 loops=1)
-                 Buffers: shared hit=3 read=46 written=5
-                 ->  Index Only Scan using webhook_deliveries_endpoint_queue_idx on webhook_deliveries (actual time=0.208..0.208 rows=1 loops=1)
+     ->  Recursive Union (actual time=0.061..0.225 rows=5 loops=1)
+           Buffers: shared hit=279
+           ->  Limit (actual time=0.060..0.060 rows=1 loops=1)
+                 Buffers: shared hit=68
+                 ->  Index Only Scan using webhook_deliveries_endpoint_queue_idx on webhook_deliveries (actual time=0.060..0.060 rows=1 loops=1)
                        Heap Fetches: 1
-                       Buffers: shared hit=3 read=46 written=5
-           ->  WorkTable Scan on endpoints e (actual time=0.256..0.256 rows=1 loops=5)
+                       Buffers: shared hit=68
+           ->  WorkTable Scan on endpoints e (actual time=0.032..0.032 rows=1 loops=5)
                  Filter: (endpoint_id IS NOT NULL)
                  Rows Removed by Filter: 0
-                 Buffers: shared hit=14 read=136 written=135
+                 Buffers: shared hit=211
                  SubPlan 1
-                   ->  Limit (actual time=0.182..0.182 rows=1 loops=4)
-                         Buffers: shared hit=14 read=136 written=135
-                         ->  Index Only Scan using webhook_deliveries_endpoint_queue_idx on webhook_deliveries d (actual time=0.182..0.182 rows=1 loops=4)
+                   ->  Limit (actual time=0.040..0.040 rows=1 loops=4)
+                         Buffers: shared hit=211
+                         ->  Index Only Scan using webhook_deliveries_endpoint_queue_idx on webhook_deliveries d (actual time=0.040..0.040 rows=1 loops=4)
                                Index Cond: (endpoint_id > e.endpoint_id)
                                Heap Fetches: 3
-                               Buffers: shared hit=14 read=136 written=135
+                               Buffers: shared hit=211
    CTE due
-     ->  LockRows (actual time=15.636..15.747 rows=20 loops=1)
-           Buffers: shared hit=302 read=193 dirtied=1 written=151
-           ->  Nested Loop (actual time=15.632..15.735 rows=20 loops=1)
-                 Buffers: shared hit=282 read=193 written=151
-                 ->  Subquery Scan on pick (actual time=15.620..15.633 rows=20 loops=1)
-                       Buffers: shared hit=212 read=183 written=141
-                       ->  Limit (actual time=15.510..15.516 rows=20 loops=1)
-                             Buffers: shared hit=212 read=183 written=141
-                             ->  Sort (actual time=1.610..1.616 rows=20 loops=1)
-                                   Sort Key: d_2.next_attempt_at, d_2.id
-                                   Sort Method: quicksort  Memory: 25kB
-                                   Buffers: shared hit=212 read=183 written=141
-                                   ->  Nested Loop (actual time=0.259..1.600 rows=20 loops=1)
-                                         Buffers: shared hit=212 read=183 written=141
-                                         ->  Hash Left Join (actual time=0.235..1.524 rows=4 loops=1)
-                                               Hash Cond: (e_1.endpoint_id = b.endpoint_id)
-                                               Buffers: shared hit=17 read=183 written=141
-                                               ->  CTE Scan on endpoints e_1 (actual time=0.213..1.499 rows=4 loops=1)
-                                                     Filter: (endpoint_id IS NOT NULL)
-                                                     Rows Removed by Filter: 1
-                                                     Buffers: shared hit=17 read=182 written=140
-                                               ->  Hash (actual time=0.015..0.016 rows=0 loops=1)
-                                                     Buckets: 1024  Batches: 1  Memory Usage: 8kB
-                                                     Buffers: shared read=1 written=1
-                                                     ->  Subquery Scan on b (actual time=0.015..0.015 rows=0 loops=1)
-                                                           Buffers: shared read=1 written=1
-                                                           ->  GroupAggregate (actual time=0.014..0.015 rows=0 loops=1)
-                                                                 Group Key: webhook_deliveries_1.endpoint_id
-                                                                 Buffers: shared read=1 written=1
-                                                                 ->  Sort (actual time=0.014..0.014 rows=0 loops=1)
-                                                                       Sort Key: webhook_deliveries_1.endpoint_id
-                                                                       Sort Method: quicksort  Memory: 25kB
-                                                                       Buffers: shared read=1 written=1
-                                                                       ->  Index Scan using webhook_deliveries_leased_idx on webhook_deliveries webhook_deliveries_1 (actual time=0.012..0.012 rows=0 loops=1)
-                                                                             Index Cond: (lease_expires_at > now())
-                                                                             Buffers: shared read=1 written=1
-                                         ->  Limit (actual time=0.016..0.017 rows=5 loops=4)
-                                               Buffers: shared hit=195
-                                               ->  Index Scan using webhook_deliveries_endpoint_queue_idx on webhook_deliveries d_2 (actual time=0.015..0.016 rows=5 loops=4)
-                                                     Index Cond: ((endpoint_id = e_1.endpoint_id) AND (next_attempt_at <= now()))
-                                                     Filter: ((attempts < 15) AND ((lease_expires_at IS NULL) OR (lease_expires_at <= now())))
-                                                     Buffers: shared hit=195
-                 ->  Index Scan using webhook_deliveries_pkey on webhook_deliveries d_1 (actual time=0.005..0.005 rows=1 loops=20)
+     ->  LockRows (actual time=0.350..0.438 rows=20 loops=1)
+           Buffers: shared hit=647 read=8 written=8
+           ->  Nested Loop (actual time=0.349..0.429 rows=20 loops=1)
+                 Buffers: shared hit=627 read=8 written=8
+                 ->  Subquery Scan on pick (actual time=0.346..0.356 rows=20 loops=1)
+                       Buffers: shared hit=555
+                       ->  Limit (actual time=0.341..0.347 rows=20 loops=1)
+                             Buffers: shared hit=555
+                             ->  Sort (actual time=0.340..0.345 rows=20 loops=1)
+                                   Sort Key: ranked.tenant_load, ranked.endpoint_load, ranked.next_attempt_at, ranked.id
+                                   Sort Method: quicksort  Memory: 26kB
+                                   Buffers: shared hit=555
+                                   ->  Subquery Scan on ranked (actual time=0.329..0.338 rows=20 loops=1)
+                                         Buffers: shared hit=555
+                                         ->  WindowAgg (actual time=0.328..0.336 rows=20 loops=1)
+                                               Buffers: shared hit=555
+                                               ->  Sort (actual time=0.327..0.330 rows=20 loops=1)
+                                                     Sort Key: d_2.tenant_id, ((COALESCE(b.n, 0) + (row_number() OVER (?)))), d_2.next_attempt_at, d_2.id
+                                                     Sort Method: quicksort  Memory: 26kB
+                                                     Buffers: shared hit=555
+                                                     ->  Hash Left Join (actual time=0.093..0.320 rows=20 loops=1)
+                                                           Hash Cond: (d_2.tenant_id = t.tenant_id)
+                                                           Buffers: shared hit=555
+                                                           ->  Nested Loop (actual time=0.090..0.314 rows=20 loops=1)
+                                                                 Buffers: shared hit=554
+                                                                 ->  Hash Left Join (actual time=0.069..0.235 rows=4 loops=1)
+                                                                       Hash Cond: (e_1.endpoint_id = b.endpoint_id)
+                                                                       Buffers: shared hit=280
+                                                                       ->  CTE Scan on endpoints e_1 (actual time=0.061..0.226 rows=4 loops=1)
+                                                                             Filter: (endpoint_id IS NOT NULL)
+                                                                             Rows Removed by Filter: 1
+                                                                             Buffers: shared hit=279
+                                                                       ->  Hash (actual time=0.005..0.006 rows=0 loops=1)
+                                                                             Buckets: 1024  Batches: 1  Memory Usage: 8kB
+                                                                             Buffers: shared hit=1
+                                                                             ->  Subquery Scan on b (actual time=0.005..0.005 rows=0 loops=1)
+                                                                                   Buffers: shared hit=1
+                                                                                   ->  GroupAggregate (actual time=0.005..0.005 rows=0 loops=1)
+                                                                                         Group Key: webhook_deliveries_1.endpoint_id
+                                                                                         Buffers: shared hit=1
+                                                                                         ->  Sort (actual time=0.004..0.004 rows=0 loops=1)
+                                                                                               Sort Key: webhook_deliveries_1.endpoint_id
+                                                                                               Sort Method: quicksort  Memory: 25kB
+                                                                                               Buffers: shared hit=1
+                                                                                               ->  Index Scan using webhook_deliveries_leased_idx on webhook_deliveries webhook_deliveries_1 (actual time=0.003..0.003 rows=0 loops=1)
+                                                                                                     Index Cond: (lease_expires_at > now())
+                                                                                                     Buffers: shared hit=1
+                                                                 ->  Limit (actual time=0.017..0.019 rows=5 loops=4)
+                                                                       Buffers: shared hit=274
+                                                                       ->  WindowAgg (actual time=0.017..0.018 rows=5 loops=4)
+                                                                             Buffers: shared hit=274
+                                                                             ->  Index Scan using webhook_deliveries_endpoint_queue_idx on webhook_deliveries d_2 (actual time=0.016..0.016 rows=5 loops=4)
+                                                                                   Index Cond: ((endpoint_id = e_1.endpoint_id) AND (next_attempt_at <= now()))
+                                                                                   Filter: ((attempts < 15) AND ((lease_expires_at IS NULL) OR (lease_expires_at <= now())))
+                                                                                   Buffers: shared hit=274
+                                                           ->  Hash (actual time=0.002..0.002 rows=0 loops=1)
+                                                                 Buckets: 1024  Batches: 1  Memory Usage: 8kB
+                                                                 Buffers: shared hit=1
+                                                                 ->  Subquery Scan on t (actual time=0.002..0.002 rows=0 loops=1)
+                                                                       Buffers: shared hit=1
+                                                                       ->  GroupAggregate (actual time=0.002..0.002 rows=0 loops=1)
+                                                                             Group Key: webhook_deliveries_2.tenant_id
+                                                                             Buffers: shared hit=1
+                                                                             ->  Sort (actual time=0.002..0.002 rows=0 loops=1)
+                                                                                   Sort Key: webhook_deliveries_2.tenant_id
+                                                                                   Sort Method: quicksort  Memory: 25kB
+                                                                                   Buffers: shared hit=1
+                                                                                   ->  Index Scan using webhook_deliveries_leased_idx on webhook_deliveries webhook_deliveries_2 (actual time=0.001..0.001 rows=0 loops=1)
+                                                                                         Index Cond: (lease_expires_at > now())
+                                                                                         Buffers: shared hit=1
+                 ->  Index Scan using webhook_deliveries_pkey on webhook_deliveries d_1 (actual time=0.003..0.003 rows=1 loops=20)
                        Index Cond: (id = pick.id)
                        Filter: ((attempts < 15) AND (status = 'pending'::text) AND (next_attempt_at <= now()) AND ((lease_expires_at IS NULL) OR (lease_expires_at <= now())))
-                       Buffers: shared hit=70 read=10 written=10
+                       Buffers: shared hit=72 read=8 written=8
    CTE leased
-     ->  Update on webhook_deliveries d_3 (actual time=16.371..17.188 rows=20 loops=1)
-           Buffers: shared hit=1001 read=278 dirtied=81 written=233
-           ->  Nested Loop (actual time=15.662..15.825 rows=20 loops=1)
-                 Buffers: shared hit=382 read=193 dirtied=1 written=151
-                 ->  CTE Scan on due (actual time=15.639..15.754 rows=20 loops=1)
-                       Buffers: shared hit=302 read=193 dirtied=1 written=151
+     ->  Update on webhook_deliveries d_3 (actual time=0.517..1.284 rows=20 loops=1)
+           Buffers: shared hit=1346 read=93 dirtied=75 written=93
+           ->  Nested Loop (actual time=0.371..0.503 rows=20 loops=1)
+                 Buffers: shared hit=727 read=8 written=8
+                 ->  CTE Scan on due (actual time=0.351..0.442 rows=20 loops=1)
+                       Buffers: shared hit=647 read=8 written=8
                  ->  Index Scan using webhook_deliveries_pkey on webhook_deliveries d_3 (actual time=0.001..0.001 rows=1 loops=20)
                        Index Cond: (id = due.id)
                        Buffers: shared hit=80
-   ->  CTE Scan on leased l (actual time=16.372..17.195 rows=20 loops=1)
-         Buffers: shared hit=1001 read=278 dirtied=81 written=233
-   ->  Index Scan using outbox_tenant_id_id_key on outbox o (actual time=0.009..0.009 rows=1 loops=20)
+   ->  CTE Scan on leased l (actual time=0.518..1.290 rows=20 loops=1)
+         Buffers: shared hit=1346 read=93 dirtied=75 written=93
+   ->  Index Scan using outbox_tenant_id_id_key on outbox o (actual time=0.007..0.007 rows=1 loops=20)
          Index Cond: ((tenant_id = l.tenant_id) AND (id = l.outbox_id))
-         Buffers: shared hit=55 read=25 written=25
+         Buffers: shared hit=57 read=23 written=23
  Planning:
-   Buffers: shared hit=93 read=11
- Planning Time: 0.764 ms
- Trigger for constraint webhook_deliveries_tenant_id_outbox_id_fkey: time=0.282 calls=20
- Trigger for constraint webhook_deliveries_tenant_id_endpoint_id_fkey: time=0.341 calls=20
- Execution Time: 19.198 ms
-(89 rows)
+   Buffers: shared hit=97 read=4 written=4
+ Planning Time: 0.850 ms
+ Trigger for constraint webhook_deliveries_tenant_id_outbox_id_fkey: time=0.245 calls=20
+ Trigger for constraint webhook_deliveries_tenant_id_endpoint_id_fkey: time=0.361 calls=20
+ Execution Time: 2.153 ms
+(117 rows)
 
 ROLLBACK
 == Q7 delivery log of a tenant: dead deliveries, newest first, first page
