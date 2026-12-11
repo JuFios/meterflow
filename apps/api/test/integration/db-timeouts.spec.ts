@@ -38,7 +38,7 @@ describe('a statement cancelled by its time limit', () => {
             idempotencyKey: 'timeout-1',
             customerId: DEMO.acmeCustomer,
             meter: 'api_calls',
-            quantity: 1,
+            quantity: '1',
             occurredAt: '2026-11-02T10:00:00Z',
           },
         ],

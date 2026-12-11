@@ -20,14 +20,14 @@ describe('money and quantities', () => {
         idempotencyKey: 'storage-1',
         customerId: DEMO.acmeCustomer,
         meter: 'storage_gb',
-        quantity: 0.1,
+        quantity: '0.1',
         occurredAt: '2026-11-10T00:00:00Z',
       },
       {
         idempotencyKey: 'storage-2',
         customerId: DEMO.acmeCustomer,
         meter: 'storage_gb',
-        quantity: 0.2,
+        quantity: '0.2',
         occurredAt: '2026-11-20T00:00:00Z',
       },
     ]);
@@ -81,14 +81,14 @@ describe('money and quantities', () => {
         idempotencyKey: 'big',
         customerId: DEMO.acmeCustomer,
         meter: 'api_calls',
-        quantity: 12345678901234.5,
+        quantity: '12345678901234.5',
         occurredAt: '2026-11-15T00:00:00Z',
       },
       {
         idempotencyKey: 'small',
         customerId: DEMO.acmeCustomer,
         meter: 'api_calls',
-        quantity: 0.000001,
+        quantity: '0.000001',
         occurredAt: '2026-11-15T00:00:00Z',
       },
     ]);

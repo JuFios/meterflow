@@ -44,7 +44,7 @@ describe('tenant isolation', () => {
       key: DEMO_KEYS.acme,
       body: {
         events: [
-          { idempotencyKey: 'cross-1', customerId, meter: 'api_calls', quantity: 5, occurredAt: '2026-11-10T00:00:00Z' },
+          { idempotencyKey: 'cross-1', customerId, meter: 'api_calls', quantity: '5', occurredAt: '2026-11-10T00:00:00Z' },
         ],
       },
     });
@@ -91,7 +91,7 @@ async function createAdjustment(api: TestApi, acme: AcmeIds): Promise<number> {
           idempotencyKey: 'late-adjustment',
           customerId: acme.customer,
           meter: 'api_calls',
-          quantity: 5,
+          quantity: '5',
           occurredAt: '2026-11-20T00:00:00Z',
         },
       ],
@@ -272,7 +272,7 @@ const matrix: MatrixRow[] = [
               idempotencyKey: 'matrix-1',
               customerId: acme.customer,
               meter: 'api_calls',
-              quantity: 1,
+              quantity: '1',
               occurredAt: '2026-11-11T00:00:00Z',
             },
           ],
@@ -559,7 +559,7 @@ describe.each([
             idempotencyKey: 'seed-1',
             customerId: DEMO.acmeCustomer,
             meter: 'api_calls',
-            quantity: 10,
+            quantity: '10',
             occurredAt: '2026-11-10T00:00:00Z',
           },
         ],

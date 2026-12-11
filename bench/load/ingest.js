@@ -6,7 +6,7 @@
 // back duplicate), HOT=1 (every event goes to one customer, meter and day, so every insert updates the same daily
 // aggregate row), OUT (summary file under /results, default load-ingest-[hot-]<RATE>.json), API_KEYS (the two tenants'
 // keys, comma-separated, for an API seeded with other demo keys), EXPECTED_STATUS (default 200) and NUMERIC_QUANTITY=1
-// (send quantities as JSON numbers, as the starter API requires; this API takes exact decimal strings).
+// (send quantities as JSON numbers, as the starter API requires; this API takes only exact decimal strings).
 import http from 'k6/http';
 import crypto from 'k6/crypto';
 import { check } from 'k6';

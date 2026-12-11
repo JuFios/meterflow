@@ -52,10 +52,10 @@ describe('readiness and metrics', () => {
         idempotencyKey: 'ops-1',
         customerId: DEMO.acmeCustomer,
         meter: 'api_calls',
-        quantity: 5,
+        quantity: '5',
         occurredAt: '2026-11-02T10:00:00Z',
       },
-      { idempotencyKey: 'ops-2', customerId: 'not-a-uuid', meter: 'api_calls', quantity: 5, occurredAt: '2026-11-02T10:00:00Z' },
+      { idempotencyKey: 'ops-2', customerId: 'not-a-uuid', meter: 'api_calls', quantity: '5', occurredAt: '2026-11-02T10:00:00Z' },
     ];
     const ingested = await api.request('POST', '/v1/events', { key: DEMO_KEYS.acme, body: { events } });
     expect(ingested.status).toBe(200);

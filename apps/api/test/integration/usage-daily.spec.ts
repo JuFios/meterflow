@@ -67,13 +67,13 @@ describe('daily usage aggregates', () => {
   }
 
   it('match raw events after mixed batches', async () => {
-    await send([event('a'), event('b', { meter: 'storage_gb', quantity: '0.000001' }), event('c', { quantity: 7 })]);
+    await send([event('a'), event('b', { meter: 'storage_gb', quantity: '0.000001' }), event('c', { quantity: '7' })]);
     const body = await send([
       event('a'),
       event('b', { quantity: '2' }),
       event('d', { occurredAt: '2026-11-03T00:00:00Z' }),
       event('e', { meter: 'nowhere' }),
-      event('f', { quantity: -1 }),
+      event('f', { quantity: '-1' }),
       event('g', { occurredAt: '2026-11-02T10:00:00' }),
     ]);
     expect(body).toMatchObject({ accepted: 1, duplicates: 1, conflicts: 1, rejected: 3 });

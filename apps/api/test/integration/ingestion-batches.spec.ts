@@ -9,7 +9,7 @@ function event(idempotencyKey: string, overrides: Record<string, unknown> = {}) 
     idempotencyKey,
     customerId: DEMO.acmeCustomer,
     meter: 'api_calls',
-    quantity: 5,
+    quantity: '5',
     occurredAt: '2026-11-02T10:00:00Z',
     ...overrides,
   };
@@ -51,7 +51,7 @@ describe('ingestion batches', () => {
   });
 
   it.each([
-    ['invalid quantity', { quantity: -1 }],
+    ['invalid quantity', { quantity: '-1' }],
     ['unknown customer', { customerId: randomUUID() }],
   ])('stores only the events it reports as accepted (%s)', async (_label, bad) => {
     const res = await api.request('POST', '/v1/events', {
@@ -88,7 +88,7 @@ describe('ingestion batches', () => {
       body: {
         events: [
           event('k1'),
-          event('k2', { quantity: 0 }),
+          event('k2', { quantity: '0' }),
           event('k1'),
           event('k3', { customerId: randomUUID() }),
           event('k4'),

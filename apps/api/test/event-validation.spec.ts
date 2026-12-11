@@ -5,7 +5,7 @@ const valid = {
   idempotencyKey: 'k1',
   customerId: CUSTOMER,
   meter: 'api_calls',
-  quantity: 5,
+  quantity: '5',
   occurredAt: '2026-11-02T10:00:00Z',
 };
 
@@ -49,6 +49,9 @@ describe('validateEvent', () => {
     -1,
     1e15,
     1e-7,
+    5,
+    1.5,
+    0.000001,
     '0',
     '0.000000',
     '-1',
@@ -80,9 +83,6 @@ describe('validateEvent', () => {
     ['0.000001', '0.000001'],
     ['1.50', '1.50'],
     ['99999999999999.999999', '99999999999999.999999'],
-    [0.000001, '0.000001'],
-    [1.5, '1.5'],
-    [99999999999999.9, '99999999999999.9'],
   ])('accepts the quantity %j as the decimal text %j', (quantity, text) => {
     const r = validateEvent({ ...valid, quantity });
     expect(r.ok && r.event.quantity).toBe(text);
