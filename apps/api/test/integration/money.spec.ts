@@ -20,14 +20,14 @@ describe('money and quantities', () => {
         idempotencyKey: 'storage-1',
         customerId: DEMO.acmeCustomer,
         meter: 'storage_gb',
-        quantity: 0.1,
+        quantity: '0.1',
         occurredAt: '2026-11-10T00:00:00Z',
       },
       {
         idempotencyKey: 'storage-2',
         customerId: DEMO.acmeCustomer,
         meter: 'storage_gb',
-        quantity: 0.2,
+        quantity: '0.2',
         occurredAt: '2026-11-20T00:00:00Z',
       },
     ]);
@@ -43,7 +43,17 @@ describe('money and quantities', () => {
   });
 
   // The texts as a client sends them: the API receives them as JSON numbers, i.e. as doubles.
-  it.each(['1e-7', '0.1234567', '1e14', '0.30000000000000004', '99999999999999.99', '12345678901234.567891'])(
+  it.each([
+    '1e-7',
+    '0.1234567',
+    '1e14',
+    '0.30000000000000004',
+    '99999999999999.99',
+    '12345678901234.567891',
+    '12345678901234.000001',
+    '1.0000000000000001',
+    '0.30000000000000001',
+  ])(
     'refuses the JSON quantity %s instead of changing it or overflowing the column',
     async (json) => {
       const quantity = JSON.parse(json) as number;
@@ -71,14 +81,14 @@ describe('money and quantities', () => {
         idempotencyKey: 'big',
         customerId: DEMO.acmeCustomer,
         meter: 'api_calls',
-        quantity: 12345678901234.5,
+        quantity: '12345678901234.5',
         occurredAt: '2026-11-15T00:00:00Z',
       },
       {
         idempotencyKey: 'small',
         customerId: DEMO.acmeCustomer,
         meter: 'api_calls',
-        quantity: 0.000001,
+        quantity: '0.000001',
         occurredAt: '2026-11-15T00:00:00Z',
       },
     ]);

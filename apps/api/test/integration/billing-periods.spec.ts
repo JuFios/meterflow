@@ -26,7 +26,7 @@ describe('billing period boundaries', () => {
         idempotencyKey: 'boundary-1',
         customerId: DEMO.acmeCustomer,
         meter: 'api_calls',
-        quantity: 7,
+        quantity: '7',
         occurredAt: '2026-12-01T00:00:00Z',
       },
     ]);
@@ -44,14 +44,14 @@ describe('billing period boundaries', () => {
         idempotencyKey: 'first-minutes',
         customerId: DEMO.acmeCustomer,
         meter: 'api_calls',
-        quantity: 5,
+        quantity: '5',
         occurredAt: '2026-11-01T00:30:00Z',
       },
       {
         idempotencyKey: 'previous-month',
         customerId: DEMO.acmeCustomer,
         meter: 'api_calls',
-        quantity: 9,
+        quantity: '9',
         occurredAt: '2026-10-31T23:30:00Z',
       },
     ]);

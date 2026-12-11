@@ -197,7 +197,7 @@ describe('subscription history and scheduled plan changes', () => {
       idempotencyKey: key,
       customerId: DEMO.acmeCustomer,
       meter: 'api_calls',
-      quantity: 1,
+      quantity: '1',
       occurredAt,
     });
 

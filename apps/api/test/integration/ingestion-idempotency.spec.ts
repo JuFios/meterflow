@@ -10,7 +10,7 @@ function event(idempotencyKey: string) {
     idempotencyKey,
     customerId: DEMO.acmeCustomer,
     meter: 'api_calls',
-    quantity: 5,
+    quantity: '5',
     occurredAt: '2026-11-02T10:00:00Z',
   };
 }
@@ -77,7 +77,7 @@ describe('ingestion idempotency', () => {
   it('reports a conflict and keeps the first event when the payload differs', async () => {
     await send([event('changed')]);
 
-    const body = await send([{ ...event('changed'), quantity: 6 }]);
+    const body = await send([{ ...event('changed'), quantity: '6' }]);
 
     expect(body.results[0]).toMatchObject({ idempotencyKey: 'changed', status: 'conflict' });
     expect(body).toMatchObject({ accepted: 0, duplicates: 0, conflicts: 1 });
@@ -113,7 +113,7 @@ describe('ingestion idempotency', () => {
     expect(await send([event('kept-1')])).toMatchObject({ duplicates: 1, rejected: 0 });
 
     await db.pool.query(`UPDATE subscriptions SET ended_at = '2026-11-01T00:00:00Z' WHERE tenant_id = $1`, [DEMO.acme]);
-    const body = await send([event('kept-2'), { ...event('kept-1'), quantity: 6 }, event('new-1')]);
+    const body = await send([event('kept-2'), { ...event('kept-1'), quantity: '6' }, event('new-1')]);
 
     expect(body.results.map((r: { status: string }) => r.status)).toEqual(['duplicate', 'conflict', 'rejected']);
     expect(body.results[2]).toMatchObject({ reason: 'no_active_subscription' });
@@ -124,7 +124,7 @@ describe('ingestion idempotency', () => {
       Array.from({ length: 20 }, (_, i) =>
         api.request('POST', '/v1/events', {
           key: DEMO_KEYS.acme,
-          body: { events: [{ ...event('race'), quantity: i + 1 }] },
+          body: { events: [{ ...event('race'), quantity: String(i + 1) }] },
         }),
       ),
     );

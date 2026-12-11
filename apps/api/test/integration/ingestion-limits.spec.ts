@@ -4,7 +4,7 @@ import { DEMO_KEYS } from './support/keys';
 import { TestDatabase, createTestDatabase } from './support/test-db';
 
 function event(idempotencyKey: string, customerId: string = DEMO.acmeCustomer) {
-  return { idempotencyKey, customerId, meter: 'api_calls', quantity: 1, occurredAt: '2026-11-02T10:00:00Z' };
+  return { idempotencyKey, customerId, meter: 'api_calls', quantity: '1', occurredAt: '2026-11-02T10:00:00Z' };
 }
 
 function batch(prefix: string, size: number) {

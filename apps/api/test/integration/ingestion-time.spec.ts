@@ -32,7 +32,7 @@ describe('ingestion and time', () => {
       ['tz-b', 'Pacific/Kiritimati'],
     ]) {
       await serviceWithSessionTimeZone(timeZone).ingest(DEMO.acme, [
-        { idempotencyKey: key, customerId: DEMO.acmeCustomer, meter: 'api_calls', quantity: 1, occurredAt: naive },
+        { idempotencyKey: key, customerId: DEMO.acmeCustomer, meter: 'api_calls', quantity: '1', occurredAt: naive },
       ]);
     }
 
@@ -50,7 +50,7 @@ describe('ingestion and time', () => {
         idempotencyKey: 'naive',
         customerId: DEMO.acmeCustomer,
         meter: 'api_calls',
-        quantity: 1,
+        quantity: '1',
         occurredAt: '2026-11-30T23:30:00',
       },
     ]);

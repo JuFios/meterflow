@@ -9,7 +9,7 @@ function event(idempotencyKey: string, overrides: Record<string, unknown> = {}) 
     idempotencyKey,
     customerId: DEMO.acmeCustomer,
     meter: 'api_calls',
-    quantity: 5,
+    quantity: '5',
     occurredAt: '2026-11-02T10:00:00Z',
     ...overrides,
   };
