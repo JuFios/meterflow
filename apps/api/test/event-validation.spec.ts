@@ -67,6 +67,15 @@ describe('validateEvent', () => {
     expect(reasonOf({ ...valid, quantity })).toBe('invalid_quantity');
   });
 
+  // JSON texts a client may send. JSON.parse turns each into a double with fewer digits than were sent
+  // (12345678901234, 1, 0.3), so the server never sees what the client meant.
+  it.each(['12345678901234.000001', '1.0000000000000001', '0.30000000000000001'])(
+    'rejects the JSON number %s instead of storing it changed',
+    (json) => {
+      expect(reasonOf({ ...valid, quantity: JSON.parse(json) as number })).toBe('invalid_quantity');
+    },
+  );
+
   it.each([
     ['0.000001', '0.000001'],
     ['1.50', '1.50'],

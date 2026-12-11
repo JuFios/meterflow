@@ -43,7 +43,17 @@ describe('money and quantities', () => {
   });
 
   // The texts as a client sends them: the API receives them as JSON numbers, i.e. as doubles.
-  it.each(['1e-7', '0.1234567', '1e14', '0.30000000000000004', '99999999999999.99', '12345678901234.567891'])(
+  it.each([
+    '1e-7',
+    '0.1234567',
+    '1e14',
+    '0.30000000000000004',
+    '99999999999999.99',
+    '12345678901234.567891',
+    '12345678901234.000001',
+    '1.0000000000000001',
+    '0.30000000000000001',
+  ])(
     'refuses the JSON quantity %s instead of changing it or overflowing the column',
     async (json) => {
       const quantity = JSON.parse(json) as number;
