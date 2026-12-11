@@ -108,21 +108,34 @@ WITH RECURSIVE endpoints AS (
     SELECT endpoint_id, count(*)::int AS n FROM webhook_deliveries
      WHERE status = 'pending' AND lease_token IS NOT NULL AND lease_expires_at > now()
      GROUP BY endpoint_id
+  ), tenant_busy AS (
+    SELECT tenant_id, count(*)::int AS n FROM webhook_deliveries
+     WHERE status = 'pending' AND lease_token IS NOT NULL AND lease_expires_at > now()
+     GROUP BY tenant_id
   ), candidates AS (
-    SELECT c.id, c.next_attempt_at
+    SELECT c.id, c.tenant_id, c.next_attempt_at, coalesce(b.n, 0) + c.place AS endpoint_load
       FROM endpoints e
       LEFT JOIN busy b ON b.endpoint_id = e.endpoint_id
       CROSS JOIN LATERAL (
-        SELECT d.id, d.next_attempt_at FROM webhook_deliveries d
+        SELECT d.id, d.tenant_id, d.next_attempt_at, row_number() OVER (ORDER BY d.next_attempt_at, d.id) AS place
+          FROM webhook_deliveries d
          WHERE d.endpoint_id = e.endpoint_id AND d.status = 'pending' AND d.next_attempt_at <= now()
            AND d.attempts < $3 AND (d.lease_expires_at IS NULL OR d.lease_expires_at <= now())
          ORDER BY d.next_attempt_at, d.id
-         LIMIT greatest($4 - coalesce(b.n, 0), 0)
+         LIMIT least(greatest($4 - coalesce(b.n, 0), 0), $1)
       ) c
      WHERE e.endpoint_id IS NOT NULL
+  ), ranked AS (
+    SELECT c.id, c.next_attempt_at, c.endpoint_load,
+           coalesce(t.n, 0)
+             + row_number() OVER (PARTITION BY c.tenant_id ORDER BY c.endpoint_load, c.next_attempt_at, c.id)
+             AS tenant_load
+      FROM candidates c
+      LEFT JOIN tenant_busy t ON t.tenant_id = c.tenant_id
   ), due AS (
     SELECT d.id FROM webhook_deliveries d
-      JOIN (SELECT id FROM candidates ORDER BY next_attempt_at, id LIMIT $1) pick ON pick.id = d.id
+      JOIN (SELECT id FROM ranked ORDER BY tenant_load, endpoint_load, next_attempt_at, id LIMIT $1) pick
+        ON pick.id = d.id
      WHERE d.status = 'pending' AND d.next_attempt_at <= now() AND d.attempts < $3
        AND (d.lease_expires_at IS NULL OR d.lease_expires_at <= now())
      FOR UPDATE OF d SKIP LOCKED

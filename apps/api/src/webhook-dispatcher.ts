@@ -39,10 +39,17 @@ const CLAIM_LOCK_SQL = `SELECT pg_advisory_xact_lock(hashtextextended('webhook-c
  * Leases up to $1 due deliveries for $2 seconds, counting the attempt. $3 is MAX_ATTEMPTS, $4 the per-endpoint cap.
  *
  * `endpoints` walks the distinct endpoints that have pending deliveries with one index probe each (a loose index scan
- * on `webhook_deliveries_endpoint_queue_idx`). `busy` counts each endpoint's deliveries under a valid lease, the ones
- * in flight now. From every endpoint `candidates` takes its earliest due deliveries that no valid lease holds, at most
- * the cap less what is in flight, and of all candidates the earliest $1 are locked and leased. A delivery that is due
- * cannot be passed over by deliveries of another endpoint that are due later, except while its own endpoint is full.
+ * on `webhook_deliveries_endpoint_queue_idx`). `busy` and `tenant_busy` count the deliveries under a valid lease, the
+ * ones in flight now, per endpoint and per tenant. From every endpoint `candidates` takes its earliest due deliveries
+ * that no valid lease holds, at most the cap less what is in flight and never more than $1 (a later one could not be
+ * picked: $1 of its tenant would rank before it), each with the endpoint's load if it were sent too: in flight plus its
+ * place in the endpoint's queue. `ranked` does the same per tenant, taking each tenant's candidates from its least
+ * loaded endpoint first. The $1 candidates with the lowest tenant load are locked and leased; ties go to the less
+ * loaded endpoint, then to the earlier due. So a free slot goes to the tenant with the fewest deliveries in flight and,
+ * within it, to the endpoint with the fewest: a tenant whose receivers do not answer fills every slot while no other
+ * tenant has due deliveries, but a tenant with fewer deliveries in flight is served from the slots that free next
+ * instead of waiting for that backlog. Within an endpoint deliveries are still claimed in the order they fell due;
+ * across endpoints and tenants a later delivery can pass an earlier one.
  */
 const CLAIM_SQL = `WITH RECURSIVE endpoints AS (
     (SELECT endpoint_id FROM webhook_deliveries WHERE status = 'pending' ORDER BY endpoint_id LIMIT 1)
@@ -56,21 +63,34 @@ const CLAIM_SQL = `WITH RECURSIVE endpoints AS (
     SELECT endpoint_id, count(*)::int AS n FROM webhook_deliveries
      WHERE status = 'pending' AND lease_token IS NOT NULL AND lease_expires_at > now()
      GROUP BY endpoint_id
+  ), tenant_busy AS (
+    SELECT tenant_id, count(*)::int AS n FROM webhook_deliveries
+     WHERE status = 'pending' AND lease_token IS NOT NULL AND lease_expires_at > now()
+     GROUP BY tenant_id
   ), candidates AS (
-    SELECT c.id, c.next_attempt_at
+    SELECT c.id, c.tenant_id, c.next_attempt_at, coalesce(b.n, 0) + c.place AS endpoint_load
       FROM endpoints e
       LEFT JOIN busy b ON b.endpoint_id = e.endpoint_id
       CROSS JOIN LATERAL (
-        SELECT d.id, d.next_attempt_at FROM webhook_deliveries d
+        SELECT d.id, d.tenant_id, d.next_attempt_at, row_number() OVER (ORDER BY d.next_attempt_at, d.id) AS place
+          FROM webhook_deliveries d
          WHERE d.endpoint_id = e.endpoint_id AND d.status = 'pending' AND d.next_attempt_at <= now()
            AND d.attempts < $3 AND (d.lease_expires_at IS NULL OR d.lease_expires_at <= now())
          ORDER BY d.next_attempt_at, d.id
-         LIMIT greatest($4 - coalesce(b.n, 0), 0)
+         LIMIT least(greatest($4 - coalesce(b.n, 0), 0), $1)
       ) c
      WHERE e.endpoint_id IS NOT NULL
+  ), ranked AS (
+    SELECT c.id, c.next_attempt_at, c.endpoint_load,
+           coalesce(t.n, 0)
+             + row_number() OVER (PARTITION BY c.tenant_id ORDER BY c.endpoint_load, c.next_attempt_at, c.id)
+             AS tenant_load
+      FROM candidates c
+      LEFT JOIN tenant_busy t ON t.tenant_id = c.tenant_id
   ), due AS (
     SELECT d.id FROM webhook_deliveries d
-      JOIN (SELECT id FROM candidates ORDER BY next_attempt_at, id LIMIT $1) pick ON pick.id = d.id
+      JOIN (SELECT id FROM ranked ORDER BY tenant_load, endpoint_load, next_attempt_at, id LIMIT $1) pick
+        ON pick.id = d.id
      WHERE d.status = 'pending' AND d.next_attempt_at <= now() AND d.attempts < $3
        AND (d.lease_expires_at IS NULL OR d.lease_expires_at <= now())
      FOR UPDATE OF d SKIP LOCKED
@@ -144,7 +164,9 @@ type Outcome = { ok: true; httpStatus: number } | { ok: false; code: FailureCode
  * soon as its attempt finished, so a slow receiver holds only its own slots. A delivery is therefore sent by one
  * dispatcher at a time; it is sent again only after its lease expired, when the dispatcher holding it stalled or died
  * before recording a result. No endpoint has more than `endpointConcurrency` deliveries in flight across all
- * dispatchers, so a tenant's dead receivers cannot take every slot.
+ * dispatchers, and a free slot goes to the tenant with the fewest deliveries in flight: a tenant's dead receivers
+ * may take every slot while no other tenant has due deliveries, but a tenant with fewer in flight is served first
+ * from the slots that free.
  */
 @Injectable()
 export class WebhookDispatcher implements OnApplicationBootstrap, OnModuleDestroy {
