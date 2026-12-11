@@ -152,7 +152,9 @@ WITH RECURSIVE endpoints AS (
          o.payload, o.created_at AS message_created_at, floor(extract(epoch FROM now()))::bigint AS now_seconds
     FROM leased l
     JOIN outbox o ON o.tenant_id = l.tenant_id AND o.id = l.outbox_id;
+-- The claim's transaction turns JIT off (CLAIM_LOCK_SQL).
 BEGIN;
+SET LOCAL jit = off;
 EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) EXECUTE claim_q(20, 60, 15, 5);
 ROLLBACK;
 
@@ -160,6 +162,7 @@ ROLLBACK;
 BEGIN;
 UPDATE webhook_deliveries SET next_attempt_at = now() - interval '1 minute' WHERE status = 'pending';
 ANALYZE webhook_deliveries;
+SET LOCAL jit = off;
 EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) EXECUTE claim_q(20, 60, 15, 5);
 ROLLBACK;
 

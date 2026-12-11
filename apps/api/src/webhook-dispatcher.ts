@@ -32,8 +32,13 @@ export const DEAD_SWEEP_SQL = `UPDATE webhook_deliveries
  * mostly keep the cap without it – each takes a prefix of the same per-endpoint order, and rows another claim locked
  * or just leased drop out – but a lease that expires between two snapshots, or claims whose `now()` differ, could let
  * them pass it together. A claim is one short statement, so waiting for the lock is brief.
+ *
+ * The same statement turns JIT off for the rest of the transaction. The planner's estimates for a large deliveries
+ * table pass `jit_above_cost`, and compiling the claim's plan took 15-22 ms on the bench data while running it took
+ * 0.1-0.9 ms, every claim and behind the lock.
  */
-const CLAIM_LOCK_SQL = `SELECT pg_advisory_xact_lock(hashtextextended('webhook-claim', 0))`;
+const CLAIM_LOCK_SQL = `SELECT pg_advisory_xact_lock(hashtextextended('webhook-claim', 0)),
+                                set_config('jit', 'off', true)`;
 
 /**
  * Leases up to $1 due deliveries for $2 seconds, counting the attempt. $3 is MAX_ATTEMPTS, $4 the per-endpoint cap.

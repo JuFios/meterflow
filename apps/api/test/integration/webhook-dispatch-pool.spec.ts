@@ -183,6 +183,30 @@ describe('webhook dispatch slots', () => {
     expect(await succeededOf(DEMO.acme)).toBe(4);
   });
 
+  it('claims without JIT compilation, which would cost more than the claim itself', async () => {
+    const fast = await receiver();
+    await addEndpoint(DEMO_KEYS.acme, fast.url);
+    await queueMessages(DEMO.acme, 3);
+    // Records the claiming session's `jit` setting for every delivery it leases.
+    await db.pool.query(`
+      CREATE TABLE test_claim_jit (jit text NOT NULL);
+      CREATE FUNCTION test_record_jit() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $$
+      BEGIN
+        IF OLD.lease_token IS NULL AND NEW.lease_token IS NOT NULL THEN
+          INSERT INTO test_claim_jit VALUES (current_setting('jit'));
+        END IF;
+        RETURN NEW;
+      END $$;
+      CREATE TRIGGER test_record_jit BEFORE UPDATE ON webhook_deliveries
+        FOR EACH ROW EXECUTE FUNCTION test_record_jit();`);
+
+    const d = await dispatcher({ batchSize: 3 });
+    await d.runOnce();
+
+    const { rows } = await db.pool.query<{ jit: string }>('SELECT jit FROM test_claim_jit');
+    expect(rows.map((r) => r.jit)).toEqual(['off', 'off', 'off']);
+  });
+
   it('refills a slot as soon as its attempt finishes, without waiting for the slowest one', async () => {
     const stuck = await receiver([{ hold: true }]);
     const slow = await receiver([{ delayMs: 200 }]);
