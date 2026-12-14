@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
-import { Db } from './db';
+import { Db, Queryable } from './db';
 import { isUuid } from './text';
 
 @Injectable()
@@ -27,6 +27,20 @@ export class CustomersService {
     );
     if (rows.length === 0) throw new NotFoundException();
     return rows[0];
+  }
+
+  /**
+   * Runs `fn` in one tenant transaction once the customer is found in it, so a read of the customer's data needs no
+   * transaction of its own for the check. A missing customer, or another tenant's, is not found, as in `get`, before
+   * `fn` runs; whatever `fn` throws rolls the transaction back.
+   */
+  async withCustomer<T>(tenantId: string, id: string, fn: (q: Queryable) => Promise<T>): Promise<T> {
+    if (!isUuid(id)) throw new NotFoundException();
+    return this.db.withTenant(tenantId, async (q) => {
+      const { rows } = await q.query(`SELECT 1 FROM customers WHERE tenant_id = $1 AND id = $2`, [tenantId, id]);
+      if (rows.length === 0) throw new NotFoundException();
+      return fn(q);
+    });
   }
 
   async create(tenantId: string, name: string): Promise<{ id: string; name: string }> {

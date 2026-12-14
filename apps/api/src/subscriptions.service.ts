@@ -69,8 +69,7 @@ export class SubscriptionsService {
   }
 
   async list(tenantId: string, customerId: string): Promise<Subscription[]> {
-    await this.customers.get(tenantId, customerId);
-    const { rows } = await this.db.withTenant(tenantId, (q) =>
+    const { rows } = await this.customers.withCustomer(tenantId, customerId, (q) =>
       q.query<SubscriptionRow>(
         `SELECT id, plan_id, started_at, ended_at FROM subscriptions
           WHERE tenant_id = $1 AND customer_id = $2 ORDER BY started_at, id`,
