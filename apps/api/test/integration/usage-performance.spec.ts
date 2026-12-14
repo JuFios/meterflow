@@ -10,14 +10,19 @@ interface PlanNode {
   'Actual Loops'?: number;
   'Shared Hit Blocks'?: number;
   'Shared Read Blocks'?: number;
+  'Total Cost'?: number;
   Plans?: PlanNode[];
 }
 
 interface Explained {
   /** Shared buffers the statement touched while executing (hit + read), planning excluded. */
   buffers: number;
-  /** Every node of the plan that reads a table. */
+  /** Every node of the plan that reads a table, whether it ran or not. */
   scans: { nodeType: string; relation: string; loops: number }[];
+  /** The type of every node of the plan, whether it ran or not. */
+  nodeTypes: string[];
+  /** The planner's estimate for the whole statement, which decides on parallel workers and JIT compilation. */
+  totalCost: number;
 }
 
 const OTHER_CUSTOMERS = 300;
@@ -28,6 +33,12 @@ function scansOf(node: PlanNode, out: Explained['scans'] = []): Explained['scans
     out.push({ nodeType: node['Node Type'], relation: node['Relation Name'], loops: node['Actual Loops'] ?? 0 });
   }
   for (const child of node.Plans ?? []) scansOf(child, out);
+  return out;
+}
+
+function nodeTypesOf(node: PlanNode, out: string[] = []): string[] {
+  out.push(node['Node Type']);
+  for (const child of node.Plans ?? []) nodeTypesOf(child, out);
   return out;
 }
 
@@ -96,6 +107,8 @@ describe('usage query cost', () => {
       return {
         buffers: (plan['Shared Hit Blocks'] ?? 0) + (plan['Shared Read Blocks'] ?? 0),
         scans: scansOf(plan),
+        nodeTypes: nodeTypesOf(plan),
+        totalCost: plan['Total Cost'] ?? Number.POSITIVE_INFINITY,
       };
     });
   }
@@ -112,8 +125,22 @@ describe('usage query cost', () => {
     expect(buffers).toBeLessThan(60);
   });
 
-  it('reads no raw events for a whole-month range', async () => {
-    const { scans } = await explain('2026-11-01T00:00:00Z', '2026-12-01T00:00:00Z');
-    expect(scans.filter((s) => s.relation === 'usage_events' && s.loops > 0)).toEqual([]);
+  // A whole month has no partial day, so its raw-event part must be empty. A part that is empty only because Postgres
+  // folds its condition to false still costs: under row-level security the policy's condition stays, so the planner
+  // puts a scan of the whole table under the false filter, and on a large table that scan's estimate makes Postgres
+  // start parallel workers and compile the plan with JIT on every call, though the scan never runs.
+  it('plans no table scan of usage_events for a whole-month range, not even one that never runs', async () => {
+    const from = '2026-11-01T00:00:00Z';
+    const to = '2026-12-01T00:00:00Z';
+    const usage = await db.app.withTenant(DEMO.acme, (q) => events.usageIn(q, DEMO.acme, DEMO.acmeCustomer, from, to));
+    // The ten regular events and the four edge events, all in November.
+    expect(usage).toEqual({ api_calls: '21' });
+
+    const { buffers, scans, nodeTypes, totalCost } = await explain(from, to);
+    const indexScans = ['Index Scan', 'Index Only Scan', 'Bitmap Heap Scan'];
+    expect(scans.filter((s) => s.relation === 'usage_events' && !indexScans.includes(s.nodeType))).toEqual([]);
+    expect(nodeTypes.filter((t) => t === 'Gather' || t === 'Gather Merge')).toEqual([]);
+    expect(totalCost).toBeLessThan(1000);
+    expect(buffers).toBeLessThan(30);
   });
 });
