@@ -35,7 +35,8 @@ export const DEAD_SWEEP_SQL = `UPDATE webhook_deliveries
  *
  * The same statement turns JIT off for the rest of the transaction. The planner's estimates for a large deliveries
  * table pass `jit_above_cost`, and compiling the claim's plan took 15-22 ms on the bench data while running it took
- * 0.1-0.9 ms, every claim and behind the lock.
+ * 0.1-0.9 ms, every claim and behind the lock. Service sessions already plan without JIT (`SERVICE_PLANNER`); the
+ * claim keeps its own setting because a deployment's connection options may turn JIT back on for the session.
  */
 const CLAIM_LOCK_SQL = `SELECT pg_advisory_xact_lock(hashtextextended('webhook-claim', 0)),
                                 set_config('jit', 'off', true)`;

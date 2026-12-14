@@ -76,12 +76,20 @@ export async function inTenantTransaction<T>(
 export const SERVICE_TIME_LIMITS = '-c statement_timeout=30s -c idle_in_transaction_session_timeout=60s';
 
 /**
- * Connection settings of a service session: the time limits above, and READ COMMITTED as the default level, whatever
- * the server's or the database's default. Transactions name their level in BEGIN, but single statements outside one
- * (the worker's claim, the API key lookup) run at the session default, and the database's checks of migration 0021
- * accept writes only at READ COMMITTED. `pg` lets an `options` parameter of the URL replace the `options` setting, so
- * the URL's own options are kept: they come after the time limits, so a deployment can change those, and before the
- * isolation level, which it cannot.
+ * No JIT compilation of plans. Postgres compiles a plan once the planner's estimate passes `jit_above_cost`, and
+ * estimates over the large event and delivery tables pass it although the statements read little: on the bench data
+ * the compiling took longer than the running (15-22 ms for the webhook claim, under 1 ms to run it; 79 + 25 ms for
+ * reconciliation's two scans). Measured by hand on the dev bench data.
+ */
+export const SERVICE_PLANNER = '-c jit=off';
+
+/**
+ * Connection settings of a service session: the time limits and the planner setting above, and READ COMMITTED as the
+ * default level, whatever the server's or the database's default. Transactions name their level in BEGIN, but single
+ * statements outside one (the worker's claim, the API key lookup) run at the session default, and the database's
+ * checks of migration 0021 accept writes only at READ COMMITTED. `pg` lets an `options` parameter of the URL replace
+ * the `options` setting, so the URL's own options are kept: they come after the time limits and the planner setting,
+ * so a deployment can change those, and before the isolation level, which it cannot.
  */
 function serviceSessions(variable: string, url: string): { connectionString: string; options: string } {
   let parsed: URL;
@@ -93,7 +101,9 @@ function serviceSessions(variable: string, url: string): { connectionString: str
   }
   const own = parsed.searchParams.get('options');
   parsed.searchParams.delete('options');
-  const options = [SERVICE_TIME_LIMITS, own, '-c default_transaction_isolation=read\\ committed'].filter(Boolean).join(' ');
+  const options = [SERVICE_TIME_LIMITS, SERVICE_PLANNER, own, '-c default_transaction_isolation=read\\ committed']
+    .filter(Boolean)
+    .join(' ');
   return { connectionString: parsed.toString(), options };
 }
 
