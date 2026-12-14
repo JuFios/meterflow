@@ -4,7 +4,10 @@
 -- ingestion – EventsService.ingest; claim – CLAIM_SQL (apps/api/src/webhook-dispatcher.ts); deliveries –
 -- WebhookDeliveriesService.list; reconciliation – ReconciliationService, its two scans of the month's events (raw usage
 -- per subscription, and the check of the daily aggregates), in its REPEATABLE READ READ ONLY transaction. Prepared
--- statements are planned with their parameter values, as the API's statements are.
+-- statements are planned with their parameter values, as the API's statements are. Each statement runs as the role
+-- the code runs it as (meterflow_app with the tenant set, as Db.withTenant does; meterflow_worker for the claim):
+-- row-level security applies to those roles and not to the owner, and it changes plans. The environment counts and
+-- Q6b's setup (moving deliveries due, ANALYZE) run as the owner.
 \set ON_ERROR_STOP on
 \pset pager off
 
@@ -21,7 +24,31 @@ SELECT relname AS object, pg_size_pretty(pg_relation_size(oid)) AS size FROM pg_
     OR oid IN (SELECT indexrelid FROM pg_index WHERE indrelid IN ('usage_events'::regclass, 'webhook_deliveries'::regclass))
  ORDER BY relname;
 
+SET ROLE meterflow_app;
+SELECT set_config('app.tenant_id', '00000000-0000-4000-8000-00000000a000', false);
+
 PREPARE usage_q(uuid,uuid,timestamptz,timestamptz) AS SELECT meter, trim_scale(sum(quantity))::text AS quantity FROM (
+         SELECT d.meter, d.quantity FROM usage_daily d
+          WHERE d.tenant_id = $1 AND d.customer_id = $2 AND d.day >= ((($3::timestamptz AT TIME ZONE 'UTC') + interval '1 day' - interval '1 microsecond')::date) AND d.day < (($4::timestamptz AT TIME ZONE 'UTC')::date)
+         UNION ALL
+         SELECT e.meter, e.quantity FROM usage_events e
+          WHERE e.tenant_id = $1 AND e.customer_id = $2 AND e.occurred_at >= $3 AND e.occurred_at < (CASE WHEN ((($3::timestamptz AT TIME ZONE 'UTC') + interval '1 day' - interval '1 microsecond')::date) < (($4::timestamptz AT TIME ZONE 'UTC')::date) THEN (((($3::timestamptz AT TIME ZONE 'UTC') + interval '1 day' - interval '1 microsecond')::date)::timestamp AT TIME ZONE 'UTC') ELSE $4::timestamptz END)
+         UNION ALL
+         SELECT e.meter, e.quantity FROM usage_events e
+          WHERE e.tenant_id = $1 AND e.customer_id = $2 AND e.occurred_at >= (CASE WHEN ((($3::timestamptz AT TIME ZONE 'UTC') + interval '1 day' - interval '1 microsecond')::date) < (($4::timestamptz AT TIME ZONE 'UTC')::date) THEN ((($4::timestamptz AT TIME ZONE 'UTC')::date)::timestamp AT TIME ZONE 'UTC') ELSE $4::timestamptz END) AND e.occurred_at < $4
+       ) u
+       GROUP BY meter;
+
+\echo '== Q1 usage of one customer for a month (GET usage, and per segment in the billing run)'
+EXPLAIN (ANALYZE, BUFFERS)
+EXECUTE usage_q('00000000-0000-4000-8000-00000000a000', md5('bench-acme-1')::uuid,
+                '2026-11-01T00:00:00Z', '2026-12-01T00:00:00Z');
+
+-- The same usage statement as it was before its edges became index ranges: edges as conditions that fold to false
+-- for a whole month. Kept to show what the API's role got from it; the owner, which row-level security does not
+-- apply to, gets a plan without the table scan. Q1 and Q1a keep costs on: Postgres prints a plan's JIT compilation
+-- only then, and the estimate is what starts the parallel workers and the compilation.
+PREPARE usage_q_folded(uuid,uuid,timestamptz,timestamptz) AS SELECT meter, trim_scale(sum(quantity))::text AS quantity FROM (
          SELECT d.meter, d.quantity FROM usage_daily d
           WHERE d.tenant_id = $1 AND d.customer_id = $2 AND d.day >= ((($3::timestamptz AT TIME ZONE 'UTC') + interval '1 day' - interval '1 microsecond')::date) AND d.day < (($4::timestamptz AT TIME ZONE 'UTC')::date)
          UNION ALL
@@ -34,10 +61,10 @@ PREPARE usage_q(uuid,uuid,timestamptz,timestamptz) AS SELECT meter, trim_scale(s
                   AND e.occurred_at >= ((($4::timestamptz AT TIME ZONE 'UTC')::date)::timestamp AT TIME ZONE 'UTC') AND e.occurred_at < $4))
        ) u GROUP BY meter;
 
-\echo '== Q1 usage of one customer for a month (GET usage, and per segment in the billing run)'
-EXPLAIN (ANALYZE, BUFFERS, COSTS OFF)
-EXECUTE usage_q('00000000-0000-4000-8000-00000000a000', md5('bench-acme-1')::uuid,
-                '2026-11-01T00:00:00Z', '2026-12-01T00:00:00Z');
+\echo '== Q1a the earlier usage statement, edges as conditions that fold to false, for the same month'
+EXPLAIN (ANALYZE, BUFFERS)
+EXECUTE usage_q_folded('00000000-0000-4000-8000-00000000a000', md5('bench-acme-1')::uuid,
+                       '2026-11-01T00:00:00Z', '2026-12-01T00:00:00Z');
 
 \echo '== Q2 usage of one customer for a range with partial days'
 EXPLAIN (ANALYZE, BUFFERS, COSTS OFF)
@@ -95,6 +122,9 @@ SELECT customer_id, meter, to_char(day, 'YYYY-MM-DD') AS day,
 COMMIT;
 
 \echo '== Q6 webhook claim of 20 deliveries, cap 5 per endpoint (rolled back)'
+-- The worker claims across tenants, with no tenant set.
+SELECT set_config('app.tenant_id', '', false);
+SET ROLE meterflow_worker;
 PREPARE claim_q(int, int, int, int) AS
 WITH RECURSIVE endpoints AS (
     (SELECT endpoint_id FROM webhook_deliveries WHERE status = 'pending' ORDER BY endpoint_id LIMIT 1)
@@ -160,13 +190,17 @@ ROLLBACK;
 
 \echo '== Q6b the same claim with every pending delivery due (about 10,000 across 4 endpoints; rolled back)'
 BEGIN;
+SET LOCAL ROLE NONE;
 UPDATE webhook_deliveries SET next_attempt_at = now() - interval '1 minute' WHERE status = 'pending';
 ANALYZE webhook_deliveries;
+SET LOCAL ROLE meterflow_worker;
 SET LOCAL jit = off;
 EXPLAIN (ANALYZE, BUFFERS, COSTS OFF) EXECUTE claim_q(20, 60, 15, 5);
 ROLLBACK;
 
 \echo '== Q7 delivery log of a tenant: dead deliveries, newest first, first page'
+SET ROLE meterflow_app;
+SELECT set_config('app.tenant_id', '00000000-0000-4000-8000-00000000a000', false);
 EXPLAIN (ANALYZE, BUFFERS, COSTS OFF)
 SELECT d.id, d.endpoint_id, o.webhook_id, o.type, d.status, d.attempts, d.next_attempt_at, d.last_error,
        d.http_status, d.created_at, d.delivered_at
