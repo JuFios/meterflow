@@ -17,7 +17,7 @@ Pager usage is off.
 
  schema_version 
 ----------------
-             25
+             28
 (1 row)
 
  usage_events 
@@ -46,7 +46,7 @@ Pager usage is off.
  webhook_deliveries_dead_idx           | 1168 kB
  webhook_deliveries_due_idx            | 31 MB
  webhook_deliveries_endpoint_idx       | 85 MB
- webhook_deliveries_endpoint_queue_idx | 56 MB
+ webhook_deliveries_endpoint_queue_idx | 55 MB
  webhook_deliveries_leased_idx         | 16 kB
  webhook_deliveries_once_per_endpoint  | 60 MB
  webhook_deliveries_pkey               | 43 MB
@@ -55,271 +55,335 @@ Pager usage is off.
  webhook_deliveries_tenant_idx         | 70 MB
 (16 rows)
 
+SET
 PREPARE
 == Q1 usage of one customer for a month (GET usage, and per segment in the billing run)
-                                                                                                       QUERY PLAN                                                                                                       
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- GroupAggregate (actual time=0.072..0.072 rows=1 loops=1)
+                                                                                                                                                     QUERY PLAN                                                                                                                                                     
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ GroupAggregate  (cost=52.03..52.50 rows=17 width=42) (actual time=0.127..0.127 rows=1 loops=1)
    Group Key: d.meter
-   Buffers: shared hit=4 read=4
-   ->  Sort (actual time=0.054..0.056 rows=30 loops=1)
+   Buffers: shared hit=11 read=5 written=5
+   ->  Sort  (cost=52.03..52.07 rows=17 width=15) (actual time=0.114..0.116 rows=30 loops=1)
          Sort Key: d.meter
          Sort Method: quicksort  Memory: 26kB
-         Buffers: shared hit=4 read=4
-         ->  Index Scan using usage_daily_pkey on usage_daily d (actual time=0.033..0.036 rows=30 loops=1)
-               Index Cond: ((tenant_id = '00000000-0000-4000-8000-00000000a000'::uuid) AND (customer_id = '8a99b953-b4a6-859c-a1e0-7f9186acecad'::uuid) AND (day >= '2026-11-01'::date) AND (day < '2026-12-01'::date))
-               Buffers: shared hit=1 read=4
+         Buffers: shared hit=11 read=5 written=5
+         ->  Append  (cost=0.42..51.68 rows=17 width=15) (actual time=0.016..0.101 rows=30 loops=1)
+               Buffers: shared hit=8 read=5 written=5
+               ->  Result  (cost=0.42..34.44 rows=15 width=15) (actual time=0.015..0.021 rows=30 loops=1)
+                     One-Time Filter: ((NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid = '00000000-0000-4000-8000-00000000a000'::uuid)
+                     Buffers: shared hit=5
+                     ->  Index Scan using usage_daily_pkey on usage_daily d  (cost=0.42..34.44 rows=15 width=15) (actual time=0.013..0.016 rows=30 loops=1)
+                           Index Cond: ((tenant_id = '00000000-0000-4000-8000-00000000a000'::uuid) AND (customer_id = '8a99b953-b4a6-859c-a1e0-7f9186acecad'::uuid) AND (day >= '2026-11-01'::date) AND (day < '2026-12-01'::date))
+                           Buffers: shared hit=5
+               ->  Result  (cost=0.56..8.58 rows=1 width=15) (actual time=0.045..0.045 rows=0 loops=1)
+                     One-Time Filter: ((NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid = '00000000-0000-4000-8000-00000000a000'::uuid)
+                     Buffers: shared read=4 written=4
+                     ->  Index Scan using usage_events_customer_time_idx on usage_events e  (cost=0.56..8.58 rows=1 width=15) (actual time=0.045..0.045 rows=0 loops=1)
+                           Index Cond: ((tenant_id = '00000000-0000-4000-8000-00000000a000'::uuid) AND (customer_id = '8a99b953-b4a6-859c-a1e0-7f9186acecad'::uuid) AND (occurred_at >= '2026-11-01 00:00:00+00'::timestamp with time zone) AND (occurred_at < '2026-11-01 00:00:00+00'::timestamp with time zone))
+                           Buffers: shared read=4 written=4
+               ->  Result  (cost=0.56..8.58 rows=1 width=15) (actual time=0.032..0.032 rows=0 loops=1)
+                     One-Time Filter: ((NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid = '00000000-0000-4000-8000-00000000a000'::uuid)
+                     Buffers: shared hit=3 read=1 written=1
+                     ->  Index Scan using usage_events_customer_time_idx on usage_events e_1  (cost=0.56..8.58 rows=1 width=15) (actual time=0.012..0.012 rows=0 loops=1)
+                           Index Cond: ((tenant_id = '00000000-0000-4000-8000-00000000a000'::uuid) AND (customer_id = '8a99b953-b4a6-859c-a1e0-7f9186acecad'::uuid) AND (occurred_at >= '2026-12-01 00:00:00+00'::timestamp with time zone) AND (occurred_at < '2026-12-01 00:00:00+00'::timestamp with time zone))
+                           Buffers: shared hit=3 read=1 written=1
  Planning:
-   Buffers: shared hit=79 read=10
- Planning Time: 0.515 ms
- Execution Time: 0.096 ms
-(14 rows)
+   Buffers: shared hit=106 read=10 written=10
+ Planning Time: 0.633 ms
+ Execution Time: 0.162 ms
+(31 rows)
+
+PREPARE
+== Q1a the earlier usage statement, edges as conditions that fold to false, for the same month
+                                                                                                             QUERY PLAN                                                                                                             
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ GroupAggregate  (cost=119340.87..119341.31 rows=16 width=42) (actual time=25.277..26.859 rows=1 loops=1)
+   Group Key: d.meter
+   Buffers: shared hit=5
+   ->  Sort  (cost=119340.87..119340.91 rows=16 width=15) (actual time=25.246..26.830 rows=30 loops=1)
+         Sort Key: d.meter
+         Sort Method: quicksort  Memory: 26kB
+         Buffers: shared hit=5
+         ->  Append  (cost=0.42..119340.55 rows=16 width=15) (actual time=6.065..26.812 rows=30 loops=1)
+               Buffers: shared hit=5
+               ->  Result  (cost=0.42..34.44 rows=15 width=15) (actual time=6.065..6.071 rows=30 loops=1)
+                     One-Time Filter: ((NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid = '00000000-0000-4000-8000-00000000a000'::uuid)
+                     Buffers: shared hit=5
+                     ->  Index Scan using usage_daily_pkey on usage_daily d  (cost=0.42..34.44 rows=15 width=15) (actual time=0.023..0.026 rows=30 loops=1)
+                           Index Cond: ((tenant_id = '00000000-0000-4000-8000-00000000a000'::uuid) AND (customer_id = '8a99b953-b4a6-859c-a1e0-7f9186acecad'::uuid) AND (day >= '2026-11-01'::date) AND (day < '2026-12-01'::date))
+                           Buffers: shared hit=5
+               ->  Gather  (cost=1000.00..119306.04 rows=1 width=15) (actual time=19.157..20.738 rows=0 loops=1)
+                     Workers Planned: 2
+                     Workers Launched: 2
+                     ->  Result  (cost=0.00..118305.94 rows=1 width=15) (actual time=3.394..3.394 rows=0 loops=3)
+                           One-Time Filter: false
+                           ->  Parallel Seq Scan on usage_events e  (cost=0.00..118305.94 rows=1 width=15) (never executed)
+                                 Filter: (tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)
+ Planning Time: 0.155 ms
+ JIT:
+   Functions: 25
+   Options: Inlining false, Optimization false, Expressions true, Deforming true
+   Timing: Generation 1.594 ms, Inlining 0.000 ms, Optimization 0.759 ms, Emission 15.464 ms, Total 17.816 ms
+ Execution Time: 38.069 ms
+(28 rows)
 
 == Q2 usage of one customer for a range with partial days
-                                                                                                                                                                                                                                                                                            QUERY PLAN                                                                                                                                                                                                                                                                                            
---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- GroupAggregate (actual time=0.213..0.214 rows=1 loops=1)
+                                                                                                                                                     QUERY PLAN                                                                                                                                                     
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ GroupAggregate (actual time=0.359..0.360 rows=1 loops=1)
    Group Key: d.meter
-   Buffers: shared hit=8 read=26
-   ->  Sort (actual time=0.205..0.207 rows=37 loops=1)
+   Buffers: shared hit=11 read=23 written=22
+   ->  Sort (actual time=0.350..0.352 rows=37 loops=1)
          Sort Key: d.meter
          Sort Method: quicksort  Memory: 26kB
-         Buffers: shared hit=8 read=26
-         ->  Append (actual time=0.014..0.194 rows=37 loops=1)
-               Buffers: shared hit=8 read=26
-               ->  Index Scan using usage_daily_pkey on usage_daily d (actual time=0.013..0.015 rows=16 loops=1)
-                     Index Cond: ((tenant_id = '00000000-0000-4000-8000-00000000a000'::uuid) AND (customer_id = '8a99b953-b4a6-859c-a1e0-7f9186acecad'::uuid) AND (day >= '2026-11-04'::date) AND (day < '2026-11-20'::date))
+         Buffers: shared hit=11 read=23 written=22
+         ->  Append (actual time=0.024..0.311 rows=37 loops=1)
+               Buffers: shared hit=11 read=23 written=22
+               ->  Result (actual time=0.024..0.027 rows=16 loops=1)
+                     One-Time Filter: ((NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid = '00000000-0000-4000-8000-00000000a000'::uuid)
                      Buffers: shared hit=5
-               ->  Bitmap Heap Scan on usage_events e (actual time=0.061..0.175 rows=21 loops=1)
-                     Recheck Cond: (((tenant_id = '00000000-0000-4000-8000-00000000a000'::uuid) AND (customer_id = '8a99b953-b4a6-859c-a1e0-7f9186acecad'::uuid) AND (occurred_at >= '2026-11-03 12:00:00+00'::timestamp with time zone) AND (occurred_at < '2026-11-04 00:00:00+00'::timestamp with time zone)) OR ((tenant_id = '00000000-0000-4000-8000-00000000a000'::uuid) AND (customer_id = '8a99b953-b4a6-859c-a1e0-7f9186acecad'::uuid) AND (occurred_at >= '2026-11-20 00:00:00+00'::timestamp with time zone) AND (occurred_at < '2026-11-20 06:00:00+00'::timestamp with time zone)))
-                     Heap Blocks: exact=21
-                     Buffers: shared hit=3 read=26
-                     ->  BitmapOr (actual time=0.048..0.048 rows=0 loops=1)
-                           Buffers: shared hit=3 read=5
-                           ->  Bitmap Index Scan on usage_events_customer_time_idx (actual time=0.033..0.033 rows=14 loops=1)
-                                 Index Cond: ((tenant_id = '00000000-0000-4000-8000-00000000a000'::uuid) AND (customer_id = '8a99b953-b4a6-859c-a1e0-7f9186acecad'::uuid) AND (occurred_at >= '2026-11-03 12:00:00+00'::timestamp with time zone) AND (occurred_at < '2026-11-04 00:00:00+00'::timestamp with time zone))
-                                 Buffers: shared read=4
-                           ->  Bitmap Index Scan on usage_events_customer_time_idx (actual time=0.014..0.014 rows=7 loops=1)
-                                 Index Cond: ((tenant_id = '00000000-0000-4000-8000-00000000a000'::uuid) AND (customer_id = '8a99b953-b4a6-859c-a1e0-7f9186acecad'::uuid) AND (occurred_at >= '2026-11-20 00:00:00+00'::timestamp with time zone) AND (occurred_at < '2026-11-20 06:00:00+00'::timestamp with time zone))
-                                 Buffers: shared hit=3 read=1
- Planning:
-   Buffers: shared hit=36 read=3
- Planning Time: 0.229 ms
- Execution Time: 0.245 ms
-(28 rows)
+                     ->  Index Scan using usage_daily_pkey on usage_daily d (actual time=0.020..0.022 rows=16 loops=1)
+                           Index Cond: ((tenant_id = '00000000-0000-4000-8000-00000000a000'::uuid) AND (customer_id = '8a99b953-b4a6-859c-a1e0-7f9186acecad'::uuid) AND (day >= '2026-11-04'::date) AND (day < '2026-11-20'::date))
+                           Buffers: shared hit=5
+               ->  Result (actual time=0.058..0.198 rows=14 loops=1)
+                     One-Time Filter: ((NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid = '00000000-0000-4000-8000-00000000a000'::uuid)
+                     Buffers: shared hit=3 read=15 written=14
+                     ->  Index Scan using usage_events_customer_time_idx on usage_events e (actual time=0.057..0.194 rows=14 loops=1)
+                           Index Cond: ((tenant_id = '00000000-0000-4000-8000-00000000a000'::uuid) AND (customer_id = '8a99b953-b4a6-859c-a1e0-7f9186acecad'::uuid) AND (occurred_at >= '2026-11-03 12:00:00+00'::timestamp with time zone) AND (occurred_at < '2026-11-04 00:00:00+00'::timestamp with time zone))
+                           Buffers: shared hit=3 read=15 written=14
+               ->  Result (actual time=0.018..0.081 rows=7 loops=1)
+                     One-Time Filter: ((NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid = '00000000-0000-4000-8000-00000000a000'::uuid)
+                     Buffers: shared hit=3 read=8 written=8
+                     ->  Index Scan using usage_events_customer_time_idx on usage_events e_1 (actual time=0.017..0.078 rows=7 loops=1)
+                           Index Cond: ((tenant_id = '00000000-0000-4000-8000-00000000a000'::uuid) AND (customer_id = '8a99b953-b4a6-859c-a1e0-7f9186acecad'::uuid) AND (occurred_at >= '2026-11-20 00:00:00+00'::timestamp with time zone) AND (occurred_at < '2026-11-20 06:00:00+00'::timestamp with time zone))
+                           Buffers: shared hit=3 read=8 written=8
+ Planning Time: 0.271 ms
+ Execution Time: 0.385 ms
+(29 rows)
 
 == Q3 ingestion of a batch of 100 new events: insert, unique key, aggregate trigger (rolled back)
 BEGIN
                                             QUERY PLAN                                            
 --------------------------------------------------------------------------------------------------
- Insert on usage_events (actual time=0.485..3.380 rows=100 loops=1)
+ Insert on usage_events (actual time=0.533..3.263 rows=100 loops=1)
    Conflict Resolution: NOTHING
    Conflict Arbiter Indexes: usage_events_tenant_idempotency_key
    Tuples Inserted: 100
    Conflicting Tuples: 0
-   Buffers: shared hit=1527 read=202 dirtied=107 written=1
-   ->  Subquery Scan on "*SELECT*" (actual time=0.345..0.474 rows=100 loops=1)
-         Buffers: shared hit=108 read=4 dirtied=1
-         ->  Sort (actual time=0.272..0.289 rows=100 loops=1)
+   Buffers: shared hit=1504 read=199 dirtied=108 written=198
+   ->  Subquery Scan on "*SELECT*" (actual time=0.383..0.499 rows=100 loops=1)
+         Buffers: shared hit=108 read=4 dirtied=1 written=4
+         ->  Sort (actual time=0.287..0.300 rows=100 loops=1)
                Sort Key: (('explain-'::text || (n.n)::text))
                Sort Method: quicksort  Memory: 32kB
                ->  Function Scan on generate_series n (actual time=0.015..0.155 rows=100 loops=1)
  Planning:
-   Buffers: shared hit=22 read=2
- Planning Time: 0.080 ms
- Trigger for constraint usage_events_tenant_customer_fkey: time=0.715 calls=100
- Trigger for constraint usage_events_tenant_meter_fkey: time=0.480 calls=100
- Trigger usage_events_daily: time=2.402 calls=1
- Execution Time: 7.011 ms
+   Buffers: shared hit=22 read=2 written=2
+ Planning Time: 0.106 ms
+ Trigger for constraint usage_events_tenant_customer_fkey: time=0.751 calls=100
+ Trigger for constraint usage_events_tenant_meter_fkey: time=0.490 calls=100
+ Trigger usage_events_daily: time=2.650 calls=1
+ Execution Time: 7.187 ms
 (19 rows)
 
 ROLLBACK
 == Q4 idempotency check of an existing key (classification and duplicate answers)
-                                                     QUERY PLAN                                                      
----------------------------------------------------------------------------------------------------------------------
- Index Only Scan using usage_events_tenant_idempotency_key on usage_events (actual time=0.043..0.044 rows=1 loops=1)
-   Index Cond: ((tenant_id = '00000000-0000-4000-8000-00000000a000'::uuid) AND (idempotency_key = 'bench-1'::text))
-   Heap Fetches: 0
-   Buffers: shared hit=1 read=4
- Planning Time: 0.014 ms
- Execution Time: 0.047 ms
-(6 rows)
+                                                                 QUERY PLAN                                                                 
+--------------------------------------------------------------------------------------------------------------------------------------------
+ Result (actual time=0.063..0.064 rows=1 loops=1)
+   One-Time Filter: ((NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid = '00000000-0000-4000-8000-00000000a000'::uuid)
+   Buffers: shared hit=1 read=4 written=4
+   ->  Index Only Scan using usage_events_tenant_idempotency_key on usage_events (actual time=0.062..0.062 rows=1 loops=1)
+         Index Cond: ((tenant_id = '00000000-0000-4000-8000-00000000a000'::uuid) AND (idempotency_key = 'bench-1'::text))
+         Heap Fetches: 0
+         Buffers: shared hit=1 read=4 written=4
+ Planning Time: 0.021 ms
+ Execution Time: 0.069 ms
+(9 rows)
 
 == Q5 reconciliation, first scan: raw usage of one tenant for a month, per subscription
 BEGIN
-                                                                                                                     QUERY PLAN                                                                                                                      
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Finalize GroupAggregate (actual time=255.494..294.793 rows=501 loops=1)
+                                                                                                                        QUERY PLAN                                                                                                                         
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Finalize GroupAggregate (actual time=262.001..301.380 rows=501 loops=1)
    Group Key: e.customer_id, s.id, e.meter
-   Buffers: shared hit=272 read=71322, temp read=2484 written=2490
-   ->  Gather Merge (actual time=255.391..294.227 rows=1503 loops=1)
+   Buffers: shared hit=270 read=71323 written=104, temp read=2484 written=2490
+   ->  Gather Merge (actual time=261.901..300.800 rows=1503 loops=1)
          Workers Planned: 2
          Workers Launched: 2
-         Buffers: shared hit=272 read=71322, temp read=2484 written=2490
-         ->  Partial GroupAggregate (actual time=234.900..273.007 rows=501 loops=3)
+         Buffers: shared hit=270 read=71323 written=104, temp read=2484 written=2490
+         ->  Partial GroupAggregate (actual time=243.665..281.257 rows=501 loops=3)
                Group Key: e.customer_id, s.id, e.meter
-               Buffers: shared hit=272 read=71322, temp read=2484 written=2490
-               ->  Sort (actual time=234.789..249.662 rows=136567 loops=3)
+               Buffers: shared hit=270 read=71323 written=104, temp read=2484 written=2490
+               ->  Sort (actual time=243.554..257.842 rows=136567 loops=3)
                      Sort Key: e.customer_id, s.id, e.meter
                      Sort Method: external merge  Disk: 6752kB
-                     Buffers: shared hit=272 read=71322, temp read=2484 written=2490
-                     Worker 0:  Sort Method: external merge  Disk: 6568kB
-                     Worker 1:  Sort Method: external merge  Disk: 6552kB
-                     ->  Hash Left Join (actual time=10.156..192.027 rows=136567 loops=3)
-                           Hash Cond: (e.customer_id = s.customer_id)
-                           Join Filter: ((e.occurred_at >= s.started_at) AND ((s.ended_at IS NULL) OR (e.occurred_at < s.ended_at)))
-                           Buffers: shared hit=162 read=71322
-                           ->  Parallel Seq Scan on usage_events e (actual time=9.953..161.798 rows=136567 loops=3)
-                                 Filter: ((occurred_at >= '2026-11-01 00:00:00+00'::timestamp with time zone) AND (occurred_at < '2026-12-01 00:00:00+00'::timestamp with time zone) AND (tenant_id = '00000000-0000-4000-8000-00000000a000'::uuid))
-                                 Rows Removed by Filter: 1530100
-                                 Buffers: shared hit=122 read=71311
-                           ->  Hash (actual time=0.167..0.168 rows=501 loops=3)
-                                 Buckets: 1024  Batches: 1  Memory Usage: 48kB
-                                 Buffers: shared hit=22 read=11
-                                 ->  Seq Scan on subscriptions s (actual time=0.020..0.105 rows=501 loops=3)
-                                       Filter: (tenant_id = '00000000-0000-4000-8000-00000000a000'::uuid)
-                                       Rows Removed by Filter: 501
-                                       Buffers: shared hit=22 read=11
+                     Buffers: shared hit=270 read=71323 written=104, temp read=2484 written=2490
+                     Worker 0:  Sort Method: external merge  Disk: 6560kB
+                     Worker 1:  Sort Method: external merge  Disk: 6560kB
+                     ->  Result (actual time=11.605..201.345 rows=136567 loops=3)
+                           One-Time Filter: ((NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid = '00000000-0000-4000-8000-00000000a000'::uuid)
+                           Buffers: shared hit=160 read=71323 written=104
+                           ->  Hash Left Join (actual time=0.341..178.510 rows=136567 loops=3)
+                                 Hash Cond: (e.customer_id = s.customer_id)
+                                 Join Filter: ((e.occurred_at >= s.started_at) AND ((s.ended_at IS NULL) OR (e.occurred_at < s.ended_at)))
+                                 Buffers: shared hit=160 read=71323 written=104
+                                 ->  Parallel Seq Scan on usage_events e (actual time=0.066..149.437 rows=136567 loops=3)
+                                       Filter: ((occurred_at >= '2026-11-01 00:00:00+00'::timestamp with time zone) AND (occurred_at < '2026-12-01 00:00:00+00'::timestamp with time zone) AND (tenant_id = '00000000-0000-4000-8000-00000000a000'::uuid))
+                                       Rows Removed by Filter: 1530100
+                                       Buffers: shared hit=120 read=71312 written=93
+                                 ->  Hash (actual time=0.240..0.241 rows=501 loops=3)
+                                       Buckets: 1024  Batches: 1  Memory Usage: 48kB
+                                       Buffers: shared hit=22 read=11 written=11
+                                       ->  Result (actual time=0.022..0.177 rows=501 loops=3)
+                                             One-Time Filter: ((NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid = '00000000-0000-4000-8000-00000000a000'::uuid)
+                                             Buffers: shared hit=22 read=11 written=11
+                                             ->  Seq Scan on subscriptions s (actual time=0.017..0.120 rows=501 loops=3)
+                                                   Filter: (tenant_id = '00000000-0000-4000-8000-00000000a000'::uuid)
+                                                   Rows Removed by Filter: 501
+                                                   Buffers: shared hit=22 read=11 written=11
  Planning:
-   Buffers: shared hit=173 read=7
- Planning Time: 0.321 ms
- Execution Time: 308.346 ms
-(35 rows)
+   Buffers: shared hit=179 read=7 written=7
+ Planning Time: 0.306 ms
+ Execution Time: 302.628 ms
+(41 rows)
 
 == Q5b reconciliation, second scan: daily aggregates against the raw events of the month
                                                                                                                                     QUERY PLAN                                                                                                                                     
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Sort (actual time=363.286..364.201 rows=0 loops=1)
+ Sort (actual time=365.375..366.449 rows=0 loops=1)
    Sort Key: (COALESCE(usage_daily.customer_id, usage_events.customer_id)), (COALESCE(usage_daily.meter, usage_events.meter)), (to_char((COALESCE(usage_daily.day, (((usage_events.occurred_at AT TIME ZONE 'UTC'::text))::date)))::timestamp with time zone, 'YYYY-MM-DD'::text))
    Sort Method: quicksort  Memory: 25kB
-   Buffers: shared hit=2416 read=71215, temp read=2357 written=2363
-   ->  Hash Full Join (actual time=363.282..364.197 rows=0 loops=1)
+   Buffers: shared hit=2412 read=71216, temp read=2357 written=2363
+   ->  Hash Full Join (actual time=365.372..366.445 rows=0 loops=1)
          Hash Cond: ((usage_events.customer_id = usage_daily.customer_id) AND (usage_events.meter = usage_daily.meter) AND ((((usage_events.occurred_at AT TIME ZONE 'UTC'::text))::date) = usage_daily.day))
          Filter: ((COALESCE(usage_daily.quantity, '0'::numeric) <> COALESCE((sum(usage_events.quantity)), '0'::numeric)) OR (COALESCE(usage_daily.event_count, '0'::bigint) <> COALESCE((count(*)), '0'::bigint)))
          Rows Removed by Filter: 15030
-         Buffers: shared hit=2416 read=71215, temp read=2357 written=2363
-         ->  Finalize GroupAggregate (actual time=257.554..334.185 rows=15030 loops=1)
+         Buffers: shared hit=2412 read=71216, temp read=2357 written=2363
+         ->  Finalize GroupAggregate (actual time=259.782..334.806 rows=15030 loops=1)
                Group Key: usage_events.customer_id, usage_events.meter, (((usage_events.occurred_at AT TIME ZONE 'UTC'::text))::date)
-               Buffers: shared hit=328 read=71215, temp read=2357 written=2363
-               ->  Gather Merge (actual time=257.512..318.259 rows=45090 loops=1)
+               Buffers: shared hit=326 read=71216, temp read=2357 written=2363
+               ->  Gather Merge (actual time=259.754..318.747 rows=45090 loops=1)
                      Workers Planned: 2
                      Workers Launched: 2
-                     Buffers: shared hit=328 read=71215, temp read=2357 written=2363
-                     ->  Partial GroupAggregate (actual time=243.324..294.240 rows=15030 loops=3)
+                     Buffers: shared hit=326 read=71216, temp read=2357 written=2363
+                     ->  Partial GroupAggregate (actual time=246.916..297.190 rows=15030 loops=3)
                            Group Key: usage_events.customer_id, usage_events.meter, (((usage_events.occurred_at AT TIME ZONE 'UTC'::text))::date)
-                           Buffers: shared hit=328 read=71215, temp read=2357 written=2363
-                           ->  Sort (actual time=243.288..266.403 rows=136567 loops=3)
+                           Buffers: shared hit=326 read=71216, temp read=2357 written=2363
+                           ->  Sort (actual time=246.879..269.228 rows=136567 loops=3)
                                  Sort Key: usage_events.customer_id, usage_events.meter, (((usage_events.occurred_at AT TIME ZONE 'UTC'::text))::date)
                                  Sort Method: external merge  Disk: 6408kB
-                                 Buffers: shared hit=328 read=71215, temp read=2357 written=2363
+                                 Buffers: shared hit=326 read=71216, temp read=2357 written=2363
                                  Worker 0:  Sort Method: external merge  Disk: 6208kB
                                  Worker 1:  Sort Method: external merge  Disk: 6240kB
-                                 ->  Parallel Seq Scan on usage_events (actual time=3.815..169.024 rows=136567 loops=3)
-                                       Filter: ((occurred_at >= '2026-11-01 00:00:00+00'::timestamp with time zone) AND (occurred_at < '2026-12-01 00:00:00+00'::timestamp with time zone) AND (tenant_id = '00000000-0000-4000-8000-00000000a000'::uuid))
-                                       Rows Removed by Filter: 1530100
-                                       Buffers: shared hit=218 read=71215
-         ->  Hash (actual time=24.740..24.741 rows=15030 loops=1)
+                                 ->  Result (actual time=3.659..172.977 rows=136567 loops=3)
+                                       One-Time Filter: ((NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid = '00000000-0000-4000-8000-00000000a000'::uuid)
+                                       Buffers: shared hit=216 read=71216
+                                       ->  Parallel Seq Scan on usage_events (actual time=0.038..146.261 rows=136567 loops=3)
+                                             Filter: ((occurred_at >= '2026-11-01 00:00:00+00'::timestamp with time zone) AND (occurred_at < '2026-12-01 00:00:00+00'::timestamp with time zone) AND (tenant_id = '00000000-0000-4000-8000-00000000a000'::uuid))
+                                             Rows Removed by Filter: 1530100
+                                             Buffers: shared hit=216 read=71216
+         ->  Hash (actual time=26.963..26.965 rows=15030 loops=1)
                Buckets: 16384  Batches: 1  Memory Usage: 1303kB
-               Buffers: shared hit=2088
-               ->  Seq Scan on usage_daily (actual time=9.734..21.524 rows=15030 loops=1)
-                     Filter: ((day >= '2026-11-01'::date) AND (day < '2026-12-01'::date) AND (tenant_id = '00000000-0000-4000-8000-00000000a000'::uuid))
-                     Rows Removed by Filter: 168336
-                     Buffers: shared hit=2088
+               Buffers: shared hit=2086
+               ->  Result (actual time=11.446..24.638 rows=15030 loops=1)
+                     One-Time Filter: ((NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid = '00000000-0000-4000-8000-00000000a000'::uuid)
+                     Buffers: shared hit=2086
+                     ->  Seq Scan on usage_daily (actual time=0.023..11.769 rows=15030 loops=1)
+                           Filter: ((day >= '2026-11-01'::date) AND (day < '2026-12-01'::date) AND (tenant_id = '00000000-0000-4000-8000-00000000a000'::uuid))
+                           Rows Removed by Filter: 168336
+                           Buffers: shared hit=2086
  Planning:
    Buffers: shared hit=14
- Planning Time: 0.220 ms
- Execution Time: 365.673 ms
-(40 rows)
+ Planning Time: 0.257 ms
+ Execution Time: 367.866 ms
+(46 rows)
 
 COMMIT
- schema_version 
-----------------
-             28
-(1 row)
-
 == Q6 webhook claim of 20 deliveries, cap 5 per endpoint (rolled back)
+SET
 PREPARE
 BEGIN
 SET
                                                                                                               QUERY PLAN                                                                                                               
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Nested Loop (actual time=0.615..0.618 rows=0 loops=1)
-   Buffers: shared hit=555
+ Nested Loop (actual time=1.241..1.244 rows=0 loops=1)
+   Buffers: shared hit=512 read=34 dirtied=19
    CTE endpoints
-     ->  Recursive Union (actual time=0.134..0.497 rows=5 loops=1)
-           Buffers: shared hit=275
-           ->  Limit (actual time=0.134..0.134 rows=1 loops=1)
-                 Buffers: shared hit=67
-                 ->  Index Only Scan using webhook_deliveries_endpoint_queue_idx on webhook_deliveries (actual time=0.134..0.134 rows=1 loops=1)
-                       Heap Fetches: 0
-                       Buffers: shared hit=67
-           ->  WorkTable Scan on endpoints e (actual time=0.072..0.072 rows=1 loops=5)
+     ->  Recursive Union (actual time=0.370..1.142 rows=5 loops=1)
+           Buffers: shared hit=387 read=34 dirtied=19
+           ->  Limit (actual time=0.368..0.368 rows=1 loops=1)
+                 Buffers: shared hit=79 read=25 dirtied=10
+                 ->  Index Only Scan using webhook_deliveries_endpoint_queue_idx on webhook_deliveries (actual time=0.367..0.368 rows=1 loops=1)
+                       Heap Fetches: 2550
+                       Buffers: shared hit=79 read=25 dirtied=10
+           ->  WorkTable Scan on endpoints e (actual time=0.154..0.154 rows=1 loops=5)
                  Filter: (endpoint_id IS NOT NULL)
                  Rows Removed by Filter: 0
-                 Buffers: shared hit=208
+                 Buffers: shared hit=308 read=9 dirtied=9
                  SubPlan 1
-                   ->  Limit (actual time=0.089..0.089 rows=1 loops=4)
-                         Buffers: shared hit=208
-                         ->  Index Only Scan using webhook_deliveries_endpoint_queue_idx on webhook_deliveries d (actual time=0.089..0.089 rows=1 loops=4)
+                   ->  Limit (actual time=0.191..0.191 rows=1 loops=4)
+                         Buffers: shared hit=308 read=9 dirtied=9
+                         ->  Index Only Scan using webhook_deliveries_endpoint_queue_idx on webhook_deliveries d (actual time=0.179..0.179 rows=1 loops=4)
                                Index Cond: (endpoint_id > e.endpoint_id)
-                               Heap Fetches: 0
-                               Buffers: shared hit=208
+                               Heap Fetches: 7517
+                               Buffers: shared hit=308 read=9 dirtied=9
    CTE due
-     ->  LockRows (actual time=0.613..0.615 rows=0 loops=1)
-           Buffers: shared hit=555
-           ->  Nested Loop (actual time=0.612..0.615 rows=0 loops=1)
-                 Buffers: shared hit=555
-                 ->  Subquery Scan on pick (actual time=0.612..0.615 rows=0 loops=1)
-                       Buffers: shared hit=555
-                       ->  Limit (actual time=0.612..0.614 rows=0 loops=1)
-                             Buffers: shared hit=555
-                             ->  Sort (actual time=0.612..0.614 rows=0 loops=1)
+     ->  LockRows (actual time=1.239..1.242 rows=0 loops=1)
+           Buffers: shared hit=512 read=34 dirtied=19
+           ->  Nested Loop (actual time=1.239..1.241 rows=0 loops=1)
+                 Buffers: shared hit=512 read=34 dirtied=19
+                 ->  Subquery Scan on pick (actual time=1.239..1.241 rows=0 loops=1)
+                       Buffers: shared hit=512 read=34 dirtied=19
+                       ->  Limit (actual time=1.239..1.241 rows=0 loops=1)
+                             Buffers: shared hit=512 read=34 dirtied=19
+                             ->  Sort (actual time=1.238..1.240 rows=0 loops=1)
                                    Sort Key: ranked.tenant_load, ranked.endpoint_load, ranked.next_attempt_at, ranked.id
                                    Sort Method: quicksort  Memory: 25kB
-                                   Buffers: shared hit=555
-                                   ->  Subquery Scan on ranked (actual time=0.601..0.603 rows=0 loops=1)
-                                         Buffers: shared hit=549
-                                         ->  WindowAgg (actual time=0.601..0.603 rows=0 loops=1)
-                                               Buffers: shared hit=549
-                                               ->  Sort (actual time=0.600..0.602 rows=0 loops=1)
+                                   Buffers: shared hit=512 read=34 dirtied=19
+                                   ->  Subquery Scan on ranked (actual time=1.229..1.231 rows=0 loops=1)
+                                         Buffers: shared hit=509 read=34 dirtied=19
+                                         ->  WindowAgg (actual time=1.229..1.231 rows=0 loops=1)
+                                               Buffers: shared hit=509 read=34 dirtied=19
+                                               ->  Sort (actual time=1.228..1.230 rows=0 loops=1)
                                                      Sort Key: d_2.tenant_id, ((COALESCE(b.n, 0) + (row_number() OVER (?)))), d_2.next_attempt_at, d_2.id
                                                      Sort Method: quicksort  Memory: 25kB
-                                                     Buffers: shared hit=549
-                                                     ->  Hash Left Join (actual time=0.591..0.592 rows=0 loops=1)
+                                                     Buffers: shared hit=509 read=34 dirtied=19
+                                                     ->  Hash Left Join (actual time=1.224..1.225 rows=0 loops=1)
                                                            Hash Cond: (d_2.tenant_id = t.tenant_id)
-                                                           Buffers: shared hit=546
-                                                           ->  Nested Loop (actual time=0.591..0.592 rows=0 loops=1)
-                                                                 Buffers: shared hit=546
-                                                                 ->  Hash Left Join (actual time=0.157..0.522 rows=4 loops=1)
+                                                           Buffers: shared hit=509 read=34 dirtied=19
+                                                           ->  Nested Loop (actual time=1.223..1.224 rows=0 loops=1)
+                                                                 Buffers: shared hit=509 read=34 dirtied=19
+                                                                 ->  Hash Left Join (actual time=0.394..1.169 rows=4 loops=1)
                                                                        Hash Cond: (e_1.endpoint_id = b.endpoint_id)
-                                                                       Buffers: shared hit=276
-                                                                       ->  CTE Scan on endpoints e_1 (actual time=0.136..0.499 rows=4 loops=1)
+                                                                       Buffers: shared hit=390 read=34 dirtied=19
+                                                                       ->  CTE Scan on endpoints e_1 (actual time=0.370..1.143 rows=4 loops=1)
                                                                              Filter: (endpoint_id IS NOT NULL)
                                                                              Rows Removed by Filter: 1
-                                                                             Buffers: shared hit=275
-                                                                       ->  Hash (actual time=0.011..0.012 rows=0 loops=1)
+                                                                             Buffers: shared hit=387 read=34 dirtied=19
+                                                                       ->  Hash (actual time=0.015..0.015 rows=0 loops=1)
                                                                              Buckets: 1024  Batches: 1  Memory Usage: 8kB
-                                                                             Buffers: shared hit=1
-                                                                             ->  Subquery Scan on b (actual time=0.011..0.011 rows=0 loops=1)
-                                                                                   Buffers: shared hit=1
-                                                                                   ->  GroupAggregate (actual time=0.011..0.011 rows=0 loops=1)
+                                                                             Buffers: shared hit=3
+                                                                             ->  Subquery Scan on b (actual time=0.015..0.015 rows=0 loops=1)
+                                                                                   Buffers: shared hit=3
+                                                                                   ->  GroupAggregate (actual time=0.015..0.015 rows=0 loops=1)
                                                                                          Group Key: webhook_deliveries_1.endpoint_id
-                                                                                         Buffers: shared hit=1
-                                                                                         ->  Sort (actual time=0.010..0.010 rows=0 loops=1)
+                                                                                         Buffers: shared hit=3
+                                                                                         ->  Sort (actual time=0.014..0.014 rows=0 loops=1)
                                                                                                Sort Key: webhook_deliveries_1.endpoint_id
                                                                                                Sort Method: quicksort  Memory: 25kB
-                                                                                               Buffers: shared hit=1
-                                                                                               ->  Index Scan using webhook_deliveries_leased_idx on webhook_deliveries webhook_deliveries_1 (actual time=0.006..0.006 rows=0 loops=1)
+                                                                                               Buffers: shared hit=3
+                                                                                               ->  Index Scan using webhook_deliveries_leased_idx on webhook_deliveries webhook_deliveries_1 (actual time=0.010..0.010 rows=0 loops=1)
                                                                                                      Index Cond: (lease_expires_at > now())
-                                                                                                     Buffers: shared hit=1
-                                                                 ->  Limit (actual time=0.017..0.017 rows=0 loops=4)
-                                                                       Buffers: shared hit=270
-                                                                       ->  WindowAgg (actual time=0.017..0.017 rows=0 loops=4)
-                                                                             Buffers: shared hit=270
-                                                                             ->  Index Scan using webhook_deliveries_endpoint_queue_idx on webhook_deliveries d_2 (actual time=0.016..0.016 rows=0 loops=4)
+                                                                                                     Buffers: shared hit=3
+                                                                 ->  Limit (actual time=0.013..0.013 rows=0 loops=4)
+                                                                       Buffers: shared hit=119
+                                                                       ->  WindowAgg (actual time=0.013..0.013 rows=0 loops=4)
+                                                                             Buffers: shared hit=119
+                                                                             ->  Index Scan using webhook_deliveries_endpoint_queue_idx on webhook_deliveries d_2 (actual time=0.012..0.012 rows=0 loops=4)
                                                                                    Index Cond: ((endpoint_id = e_1.endpoint_id) AND (next_attempt_at <= now()))
                                                                                    Filter: ((attempts < 15) AND ((lease_expires_at IS NULL) OR (lease_expires_at <= now())))
-                                                                                   Buffers: shared hit=270
+                                                                                   Buffers: shared hit=119
                                                            ->  Hash (never executed)
                                                                  ->  Subquery Scan on t (never executed)
                                                                        ->  GroupAggregate (never executed)
@@ -332,109 +396,111 @@ SET
                        Index Cond: (id = pick.id)
                        Filter: ((attempts < 15) AND (status = 'pending'::text) AND (next_attempt_at <= now()) AND ((lease_expires_at IS NULL) OR (lease_expires_at <= now())))
    CTE leased
-     ->  Update on webhook_deliveries d_3 (actual time=0.614..0.614 rows=0 loops=1)
-           Buffers: shared hit=555
-           ->  Nested Loop (actual time=0.613..0.613 rows=0 loops=1)
-                 Buffers: shared hit=555
-                 ->  CTE Scan on due (actual time=0.613..0.613 rows=0 loops=1)
-                       Buffers: shared hit=555
+     ->  Update on webhook_deliveries d_3 (actual time=1.240..1.240 rows=0 loops=1)
+           Buffers: shared hit=512 read=34 dirtied=19
+           ->  Nested Loop (actual time=1.239..1.240 rows=0 loops=1)
+                 Buffers: shared hit=512 read=34 dirtied=19
+                 ->  CTE Scan on due (actual time=1.239..1.239 rows=0 loops=1)
+                       Buffers: shared hit=512 read=34 dirtied=19
                  ->  Index Scan using webhook_deliveries_pkey on webhook_deliveries d_3 (never executed)
                        Index Cond: (id = due.id)
-   ->  CTE Scan on leased l (actual time=0.614..0.614 rows=0 loops=1)
-         Buffers: shared hit=555
+   ->  CTE Scan on leased l (actual time=1.241..1.241 rows=0 loops=1)
+         Buffers: shared hit=512 read=34 dirtied=19
    ->  Index Scan using outbox_tenant_id_id_key on outbox o (never executed)
          Index Cond: ((tenant_id = l.tenant_id) AND (id = l.outbox_id))
  Planning:
-   Buffers: shared hit=424 read=10
- Planning Time: 1.168 ms
- Execution Time: 0.803 ms
+   Buffers: shared hit=180 read=4
+ Planning Time: 0.802 ms
+ Execution Time: 1.399 ms
 (105 rows)
 
 ROLLBACK
 == Q6b the same claim with every pending delivery due (about 10,000 across 4 endpoints; rolled back)
 BEGIN
-UPDATE 9995
+SET
+UPDATE 10043
 ANALYZE
+SET
 SET
                                                                                                               QUERY PLAN                                                                                                               
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Nested Loop (actual time=0.574..1.478 rows=20 loops=1)
-   Buffers: shared hit=1403 read=116 dirtied=75 written=116
+ Nested Loop (actual time=0.867..1.763 rows=20 loops=1)
+   Buffers: shared hit=974 read=214 dirtied=80 written=170
    CTE endpoints
-     ->  Recursive Union (actual time=0.061..0.225 rows=5 loops=1)
-           Buffers: shared hit=279
-           ->  Limit (actual time=0.060..0.060 rows=1 loops=1)
-                 Buffers: shared hit=68
-                 ->  Index Only Scan using webhook_deliveries_endpoint_queue_idx on webhook_deliveries (actual time=0.060..0.060 rows=1 loops=1)
+     ->  Recursive Union (actual time=0.088..0.442 rows=5 loops=1)
+           Buffers: shared hit=17 read=96 written=55
+           ->  Limit (actual time=0.087..0.088 rows=1 loops=1)
+                 Buffers: shared hit=3 read=24
+                 ->  Index Only Scan using webhook_deliveries_endpoint_queue_idx on webhook_deliveries (actual time=0.087..0.087 rows=1 loops=1)
                        Heap Fetches: 1
-                       Buffers: shared hit=68
-           ->  WorkTable Scan on endpoints e (actual time=0.032..0.032 rows=1 loops=5)
+                       Buffers: shared hit=3 read=24
+           ->  WorkTable Scan on endpoints e (actual time=0.070..0.070 rows=1 loops=5)
                  Filter: (endpoint_id IS NOT NULL)
                  Rows Removed by Filter: 0
-                 Buffers: shared hit=211
+                 Buffers: shared hit=14 read=72 written=55
                  SubPlan 1
-                   ->  Limit (actual time=0.040..0.040 rows=1 loops=4)
-                         Buffers: shared hit=211
-                         ->  Index Only Scan using webhook_deliveries_endpoint_queue_idx on webhook_deliveries d (actual time=0.040..0.040 rows=1 loops=4)
+                   ->  Limit (actual time=0.087..0.087 rows=1 loops=4)
+                         Buffers: shared hit=14 read=72 written=55
+                         ->  Index Only Scan using webhook_deliveries_endpoint_queue_idx on webhook_deliveries d (actual time=0.087..0.087 rows=1 loops=4)
                                Index Cond: (endpoint_id > e.endpoint_id)
                                Heap Fetches: 3
-                               Buffers: shared hit=211
+                               Buffers: shared hit=14 read=72 written=55
    CTE due
-     ->  LockRows (actual time=0.350..0.438 rows=20 loops=1)
-           Buffers: shared hit=647 read=8 written=8
-           ->  Nested Loop (actual time=0.349..0.429 rows=20 loops=1)
-                 Buffers: shared hit=627 read=8 written=8
-                 ->  Subquery Scan on pick (actual time=0.346..0.356 rows=20 loops=1)
-                       Buffers: shared hit=555
-                       ->  Limit (actual time=0.341..0.347 rows=20 loops=1)
-                             Buffers: shared hit=555
-                             ->  Sort (actual time=0.340..0.345 rows=20 loops=1)
+     ->  LockRows (actual time=0.652..0.742 rows=20 loops=1)
+           Buffers: shared hit=218 read=106 dirtied=1 written=64
+           ->  Nested Loop (actual time=0.649..0.732 rows=20 loops=1)
+                 Buffers: shared hit=198 read=106 written=64
+                 ->  Subquery Scan on pick (actual time=0.644..0.654 rows=20 loops=1)
+                       Buffers: shared hit=127 read=97 written=55
+                       ->  Limit (actual time=0.536..0.542 rows=20 loops=1)
+                             Buffers: shared hit=127 read=97 written=55
+                             ->  Sort (actual time=0.535..0.539 rows=20 loops=1)
                                    Sort Key: ranked.tenant_load, ranked.endpoint_load, ranked.next_attempt_at, ranked.id
                                    Sort Method: quicksort  Memory: 26kB
-                                   Buffers: shared hit=555
-                                   ->  Subquery Scan on ranked (actual time=0.329..0.338 rows=20 loops=1)
-                                         Buffers: shared hit=555
-                                         ->  WindowAgg (actual time=0.328..0.336 rows=20 loops=1)
-                                               Buffers: shared hit=555
-                                               ->  Sort (actual time=0.327..0.330 rows=20 loops=1)
+                                   Buffers: shared hit=127 read=97 written=55
+                                   ->  Subquery Scan on ranked (actual time=0.523..0.532 rows=20 loops=1)
+                                         Buffers: shared hit=127 read=97 written=55
+                                         ->  WindowAgg (actual time=0.522..0.530 rows=20 loops=1)
+                                               Buffers: shared hit=127 read=97 written=55
+                                               ->  Sort (actual time=0.521..0.524 rows=20 loops=1)
                                                      Sort Key: d_2.tenant_id, ((COALESCE(b.n, 0) + (row_number() OVER (?)))), d_2.next_attempt_at, d_2.id
                                                      Sort Method: quicksort  Memory: 26kB
-                                                     Buffers: shared hit=555
-                                                     ->  Hash Left Join (actual time=0.093..0.320 rows=20 loops=1)
+                                                     Buffers: shared hit=127 read=97 written=55
+                                                     ->  Hash Left Join (actual time=0.117..0.514 rows=20 loops=1)
                                                            Hash Cond: (d_2.tenant_id = t.tenant_id)
-                                                           Buffers: shared hit=555
-                                                           ->  Nested Loop (actual time=0.090..0.314 rows=20 loops=1)
-                                                                 Buffers: shared hit=554
-                                                                 ->  Hash Left Join (actual time=0.069..0.235 rows=4 loops=1)
+                                                           Buffers: shared hit=127 read=97 written=55
+                                                           ->  Nested Loop (actual time=0.113..0.507 rows=20 loops=1)
+                                                                 Buffers: shared hit=126 read=97 written=55
+                                                                 ->  Hash Left Join (actual time=0.100..0.456 rows=4 loops=1)
                                                                        Hash Cond: (e_1.endpoint_id = b.endpoint_id)
-                                                                       Buffers: shared hit=280
-                                                                       ->  CTE Scan on endpoints e_1 (actual time=0.061..0.226 rows=4 loops=1)
+                                                                       Buffers: shared hit=17 read=97 written=55
+                                                                       ->  CTE Scan on endpoints e_1 (actual time=0.089..0.443 rows=4 loops=1)
                                                                              Filter: (endpoint_id IS NOT NULL)
                                                                              Rows Removed by Filter: 1
-                                                                             Buffers: shared hit=279
-                                                                       ->  Hash (actual time=0.005..0.006 rows=0 loops=1)
+                                                                             Buffers: shared hit=17 read=96 written=55
+                                                                       ->  Hash (actual time=0.008..0.008 rows=0 loops=1)
                                                                              Buckets: 1024  Batches: 1  Memory Usage: 8kB
-                                                                             Buffers: shared hit=1
-                                                                             ->  Subquery Scan on b (actual time=0.005..0.005 rows=0 loops=1)
-                                                                                   Buffers: shared hit=1
-                                                                                   ->  GroupAggregate (actual time=0.005..0.005 rows=0 loops=1)
+                                                                             Buffers: shared read=1
+                                                                             ->  Subquery Scan on b (actual time=0.007..0.008 rows=0 loops=1)
+                                                                                   Buffers: shared read=1
+                                                                                   ->  GroupAggregate (actual time=0.007..0.008 rows=0 loops=1)
                                                                                          Group Key: webhook_deliveries_1.endpoint_id
-                                                                                         Buffers: shared hit=1
-                                                                                         ->  Sort (actual time=0.004..0.004 rows=0 loops=1)
+                                                                                         Buffers: shared read=1
+                                                                                         ->  Sort (actual time=0.007..0.007 rows=0 loops=1)
                                                                                                Sort Key: webhook_deliveries_1.endpoint_id
                                                                                                Sort Method: quicksort  Memory: 25kB
-                                                                                               Buffers: shared hit=1
-                                                                                               ->  Index Scan using webhook_deliveries_leased_idx on webhook_deliveries webhook_deliveries_1 (actual time=0.003..0.003 rows=0 loops=1)
+                                                                                               Buffers: shared read=1
+                                                                                               ->  Index Scan using webhook_deliveries_leased_idx on webhook_deliveries webhook_deliveries_1 (actual time=0.005..0.005 rows=0 loops=1)
                                                                                                      Index Cond: (lease_expires_at > now())
-                                                                                                     Buffers: shared hit=1
-                                                                 ->  Limit (actual time=0.017..0.019 rows=5 loops=4)
-                                                                       Buffers: shared hit=274
-                                                                       ->  WindowAgg (actual time=0.017..0.018 rows=5 loops=4)
-                                                                             Buffers: shared hit=274
-                                                                             ->  Index Scan using webhook_deliveries_endpoint_queue_idx on webhook_deliveries d_2 (actual time=0.016..0.016 rows=5 loops=4)
+                                                                                                     Buffers: shared read=1
+                                                                 ->  Limit (actual time=0.010..0.012 rows=5 loops=4)
+                                                                       Buffers: shared hit=109
+                                                                       ->  WindowAgg (actual time=0.009..0.011 rows=5 loops=4)
+                                                                             Buffers: shared hit=109
+                                                                             ->  Index Scan using webhook_deliveries_endpoint_queue_idx on webhook_deliveries d_2 (actual time=0.008..0.009 rows=5 loops=4)
                                                                                    Index Cond: ((endpoint_id = e_1.endpoint_id) AND (next_attempt_at <= now()))
                                                                                    Filter: ((attempts < 15) AND ((lease_expires_at IS NULL) OR (lease_expires_at <= now())))
-                                                                                   Buffers: shared hit=274
+                                                                                   Buffers: shared hit=109
                                                            ->  Hash (actual time=0.002..0.002 rows=0 loops=1)
                                                                  Buckets: 1024  Batches: 1  Memory Usage: 8kB
                                                                  Buffers: shared hit=1
@@ -443,74 +509,79 @@ SET
                                                                        ->  GroupAggregate (actual time=0.002..0.002 rows=0 loops=1)
                                                                              Group Key: webhook_deliveries_2.tenant_id
                                                                              Buffers: shared hit=1
-                                                                             ->  Sort (actual time=0.002..0.002 rows=0 loops=1)
+                                                                             ->  Sort (actual time=0.001..0.002 rows=0 loops=1)
                                                                                    Sort Key: webhook_deliveries_2.tenant_id
                                                                                    Sort Method: quicksort  Memory: 25kB
                                                                                    Buffers: shared hit=1
                                                                                    ->  Index Scan using webhook_deliveries_leased_idx on webhook_deliveries webhook_deliveries_2 (actual time=0.001..0.001 rows=0 loops=1)
                                                                                          Index Cond: (lease_expires_at > now())
                                                                                          Buffers: shared hit=1
-                 ->  Index Scan using webhook_deliveries_pkey on webhook_deliveries d_1 (actual time=0.003..0.003 rows=1 loops=20)
+                 ->  Index Scan using webhook_deliveries_pkey on webhook_deliveries d_1 (actual time=0.004..0.004 rows=1 loops=20)
                        Index Cond: (id = pick.id)
                        Filter: ((attempts < 15) AND (status = 'pending'::text) AND (next_attempt_at <= now()) AND ((lease_expires_at IS NULL) OR (lease_expires_at <= now())))
-                       Buffers: shared hit=72 read=8 written=8
+                       Buffers: shared hit=71 read=9 written=9
    CTE leased
-     ->  Update on webhook_deliveries d_3 (actual time=0.517..1.284 rows=20 loops=1)
-           Buffers: shared hit=1346 read=93 dirtied=75 written=93
-           ->  Nested Loop (actual time=0.371..0.503 rows=20 loops=1)
-                 Buffers: shared hit=727 read=8 written=8
-                 ->  CTE Scan on due (actual time=0.351..0.442 rows=20 loops=1)
-                       Buffers: shared hit=647 read=8 written=8
+     ->  Update on webhook_deliveries d_3 (actual time=0.819..1.572 rows=20 loops=1)
+           Buffers: shared hit=918 read=190 dirtied=80 written=147
+           ->  Nested Loop (actual time=0.673..0.808 rows=20 loops=1)
+                 Buffers: shared hit=298 read=106 dirtied=1 written=64
+                 ->  CTE Scan on due (actual time=0.653..0.746 rows=20 loops=1)
+                       Buffers: shared hit=218 read=106 dirtied=1 written=64
                  ->  Index Scan using webhook_deliveries_pkey on webhook_deliveries d_3 (actual time=0.001..0.001 rows=1 loops=20)
                        Index Cond: (id = due.id)
                        Buffers: shared hit=80
-   ->  CTE Scan on leased l (actual time=0.518..1.290 rows=20 loops=1)
-         Buffers: shared hit=1346 read=93 dirtied=75 written=93
+   ->  CTE Scan on leased l (actual time=0.820..1.578 rows=20 loops=1)
+         Buffers: shared hit=918 read=190 dirtied=80 written=147
    ->  Index Scan using outbox_tenant_id_id_key on outbox o (actual time=0.007..0.007 rows=1 loops=20)
          Index Cond: ((tenant_id = l.tenant_id) AND (id = l.outbox_id))
-         Buffers: shared hit=57 read=23 written=23
+         Buffers: shared hit=56 read=24 written=23
  Planning:
-   Buffers: shared hit=97 read=4 written=4
- Planning Time: 0.850 ms
- Trigger for constraint webhook_deliveries_tenant_id_outbox_id_fkey: time=0.245 calls=20
- Trigger for constraint webhook_deliveries_tenant_id_endpoint_id_fkey: time=0.361 calls=20
- Execution Time: 2.153 ms
+   Buffers: shared hit=99 read=12
+ Planning Time: 0.976 ms
+ Trigger for constraint webhook_deliveries_tenant_id_outbox_id_fkey: time=0.230 calls=20
+ Trigger for constraint webhook_deliveries_tenant_id_endpoint_id_fkey: time=0.333 calls=20
+ Execution Time: 2.401 ms
 (117 rows)
 
 ROLLBACK
 == Q7 delivery log of a tenant: dead deliveries, newest first, first page
-                                                          QUERY PLAN                                                           
--------------------------------------------------------------------------------------------------------------------------------
- Limit (actual time=0.049..0.264 rows=50 loops=1)
+SET
+                                                                    QUERY PLAN                                                                    
+--------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit (actual time=0.050..0.484 rows=50 loops=1)
    Buffers: shared hit=219 read=30 dirtied=8 written=30
-   ->  Nested Loop (actual time=0.048..0.260 rows=50 loops=1)
+   ->  Result (actual time=0.049..0.478 rows=50 loops=1)
+         One-Time Filter: ((NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid = '00000000-0000-4000-8000-00000000a000'::uuid)
          Buffers: shared hit=219 read=30 dirtied=8 written=30
-         ->  Index Scan using webhook_deliveries_status_idx on webhook_deliveries d (actual time=0.027..0.128 rows=50 loops=1)
-               Index Cond: ((tenant_id = '00000000-0000-4000-8000-00000000a000'::uuid) AND (status = 'dead'::text))
-               Buffers: shared hit=31 read=18 dirtied=8 written=18
-         ->  Index Scan using outbox_pkey on outbox o (actual time=0.002..0.002 rows=1 loops=50)
-               Index Cond: (id = d.outbox_id)
-               Filter: (tenant_id = '00000000-0000-4000-8000-00000000a000'::uuid)
-               Buffers: shared hit=188 read=12 written=12
+         ->  Nested Loop (actual time=0.046..0.468 rows=50 loops=1)
+               Buffers: shared hit=219 read=30 dirtied=8 written=30
+               ->  Index Scan using webhook_deliveries_status_idx on webhook_deliveries d (actual time=0.024..0.267 rows=50 loops=1)
+                     Index Cond: ((tenant_id = '00000000-0000-4000-8000-00000000a000'::uuid) AND (status = 'dead'::text))
+                     Buffers: shared hit=31 read=18 dirtied=8 written=18
+               ->  Index Scan using outbox_pkey on outbox o (actual time=0.003..0.003 rows=1 loops=50)
+                     Index Cond: (id = d.outbox_id)
+                     Filter: (tenant_id = '00000000-0000-4000-8000-00000000a000'::uuid)
+                     Buffers: shared hit=188 read=12 written=12
  Planning:
-   Buffers: shared hit=82 read=6 written=6
- Planning Time: 0.275 ms
- Execution Time: 0.276 ms
-(15 rows)
+   Buffers: shared hit=89 read=6 written=6
+ Planning Time: 0.346 ms
+ Execution Time: 0.526 ms
+(18 rows)
 
 == Q8 daily usage of one customer for a month (GET usage/daily, the dashboard chart)
-                                                                                                    QUERY PLAN                                                                                                    
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Sort (actual time=0.170..0.172 rows=30 loops=1)
+                                                                                                       QUERY PLAN                                                                                                       
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort (actual time=0.252..0.254 rows=30 loops=1)
    Sort Key: (to_char((day)::timestamp with time zone, 'YYYY-MM-DD'::text)), meter
    Sort Method: quicksort  Memory: 26kB
-   Buffers: shared hit=8
-   ->  Index Scan using usage_daily_pkey on usage_daily (actual time=0.120..0.141 rows=30 loops=1)
-         Index Cond: ((tenant_id = '00000000-0000-4000-8000-00000000a000'::uuid) AND (customer_id = '8a99b953-b4a6-859c-a1e0-7f9186acecad'::uuid) AND (day >= '2026-11-01'::date) AND (day < '2026-12-01'::date))
-         Buffers: shared hit=5
- Planning:
-   Buffers: shared hit=144
- Planning Time: 0.658 ms
- Execution Time: 0.193 ms
-(11 rows)
+   Buffers: shared read=5 written=5
+   ->  Result (actual time=0.186..0.235 rows=30 loops=1)
+         One-Time Filter: ((NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid = '00000000-0000-4000-8000-00000000a000'::uuid)
+         Buffers: shared read=5 written=5
+         ->  Index Scan using usage_daily_pkey on usage_daily (actual time=0.108..0.115 rows=30 loops=1)
+               Index Cond: ((tenant_id = '00000000-0000-4000-8000-00000000a000'::uuid) AND (customer_id = '8a99b953-b4a6-859c-a1e0-7f9186acecad'::uuid) AND (day >= '2026-11-01'::date) AND (day < '2026-12-01'::date))
+               Buffers: shared read=5 written=5
+ Planning Time: 0.114 ms
+ Execution Time: 0.266 ms
+(12 rows)
 

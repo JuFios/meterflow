@@ -17,6 +17,10 @@ const FIRST_DAY = `((($3::timestamptz AT TIME ZONE 'UTC') + interval '1 day' - i
 const LAST_DAY = `(($4::timestamptz AT TIME ZONE 'UTC')::date)`;
 const DAYS_START = `(${FIRST_DAY}::timestamp AT TIME ZONE 'UTC')`;
 const DAYS_END = `(${LAST_DAY}::timestamp AT TIME ZONE 'UTC')`;
+// The raw-event edges of a range: [from, LEFT_END) before the whole days and [RIGHT_START, to) after them. A range
+// without a whole day is read entirely as the left edge, and its right edge is the empty range [to, to).
+const LEFT_END = `(CASE WHEN ${FIRST_DAY} < ${LAST_DAY} THEN ${DAYS_START} ELSE $4::timestamptz END)`;
+const RIGHT_START = `(CASE WHEN ${FIRST_DAY} < ${LAST_DAY} THEN ${DAYS_END} ELSE $4::timestamptz END)`;
 
 // Clock skew between event producers and the database.
 export const FUTURE_TOLERANCE_MINUTES = 5;
@@ -282,20 +286,22 @@ export class EventsService {
     from: string,
     to: string,
   ): Promise<Record<string, DecimalString>> {
-    // The bounds depend only on parameters, so Postgres computes them while planning and drops an empty edge:
-    // a range from midnight to midnight reads no raw events at all.
+    // Each edge is a plain time range of the customer's events, so both are index ranges of
+    // usage_events_customer_time_idx, and an empty edge (any edge of a range from midnight to midnight) is an empty
+    // range the index answers without reading an event. Edges written as conditions that fold to false instead cost
+    // far more than they read: under row-level security the policy's condition stays, so Postgres plans a scan of the
+    // whole table under the false filter, and on a large table that scan's estimate makes it start parallel workers
+    // and compile the plan with JIT on every call, although the scan never runs.
     const { rows } = await q.query<{ meter: string; quantity: string }>(
       `SELECT meter, trim_scale(sum(quantity))::text AS quantity FROM (
          SELECT d.meter, d.quantity FROM usage_daily d
           WHERE d.tenant_id = $1 AND d.customer_id = $2 AND d.day >= ${FIRST_DAY} AND d.day < ${LAST_DAY}
          UNION ALL
          SELECT e.meter, e.quantity FROM usage_events e
-          WHERE e.tenant_id = $1 AND e.customer_id = $2
-            AND ((${FIRST_DAY} >= ${LAST_DAY} AND e.occurred_at >= $3 AND e.occurred_at < $4)
-              OR (${FIRST_DAY} < ${LAST_DAY} AND $3 < ${DAYS_START}
-                  AND e.occurred_at >= $3 AND e.occurred_at < ${DAYS_START})
-              OR (${FIRST_DAY} < ${LAST_DAY} AND ${DAYS_END} < $4
-                  AND e.occurred_at >= ${DAYS_END} AND e.occurred_at < $4))
+          WHERE e.tenant_id = $1 AND e.customer_id = $2 AND e.occurred_at >= $3 AND e.occurred_at < ${LEFT_END}
+         UNION ALL
+         SELECT e.meter, e.quantity FROM usage_events e
+          WHERE e.tenant_id = $1 AND e.customer_id = $2 AND e.occurred_at >= ${RIGHT_START} AND e.occurred_at < $4
        ) u
        GROUP BY meter`,
       [tenantId, customerId, from, to],
