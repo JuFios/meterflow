@@ -78,8 +78,9 @@ export const SERVICE_TIME_LIMITS = '-c statement_timeout=30s -c idle_in_transact
 /**
  * No JIT compilation of plans. Postgres compiles a plan once the planner's estimate passes `jit_above_cost`, and
  * estimates over the large event and delivery tables pass it although the statements read little: on the bench data
- * the compiling took longer than the running (15-22 ms for the webhook claim, under 1 ms to run it; 79 + 25 ms for
- * reconciliation's two scans). Measured by hand on the dev bench data.
+ * the compiling took longer than the running (15-22 ms for the webhook claim, under 1 ms to run it), and
+ * reconciliation's two scans took 299 + 369 ms with JIT and 251 + 306 ms without (Q5 and Q5j of
+ * bench/results/explain-after.txt).
  */
 export const SERVICE_PLANNER = '-c jit=off';
 
