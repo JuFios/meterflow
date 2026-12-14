@@ -7,10 +7,16 @@ services:
       INGEST_BURST: 1000000
       TENANT_RATE_PER_SECOND: 100000
       TENANT_BURST: 100000
+    # Ready once it answers /ready, so k6 does not start against an API that is still starting.
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3001/ready').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 1s
+      retries: 60
   k6:
     image: grafana/k6:2.4.0
     profiles: [load]
-    depends_on: [api]
+    depends_on:
+      api: { condition: service_healthy }
     volumes:
       - ./bench/load:/scripts:ro
       - ./bench/results:/results
