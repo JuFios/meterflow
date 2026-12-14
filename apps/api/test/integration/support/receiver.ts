@@ -1,4 +1,4 @@
-import { IncomingHttpHeaders, IncomingMessage, ServerResponse, createServer } from 'http';
+import { IncomingHttpHeaders, IncomingMessage, Server, ServerResponse, createServer } from 'http';
 import type { AddressInfo } from 'net';
 
 /** How the receiver answers one request. Defaults: 200 with a short body. */
@@ -35,10 +35,24 @@ export interface Receiver {
   close(): Promise<void>;
 }
 
+/** Errors `listen` on `::` gives where the host has no IPv6. */
+const IPV6_UNAVAILABLE = new Set(['EAFNOSUPPORT', 'EADDRNOTAVAIL']);
+
+/** Resolves once `server` listens; rejects with the error `listen` emits instead. */
+function listen(server: Server, host: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, host, () => {
+      server.off('error', reject);
+      resolve();
+    });
+  });
+}
+
 /**
  * A local webhook receiver, so delivery tests never reach the network. The n-th request is answered by the n-th
  * step of `script`; the last step repeats. `host: '::'` listens on IPv6 and IPv4 at once, so a URL naming `localhost`
- * reaches it whichever address `localhost` resolves to.
+ * reaches it whichever address `localhost` resolves to; where the host has no IPv6 it listens on 127.0.0.1 alone.
  */
 export async function startReceiver(
   script: ReceiverStep[] = [],
@@ -90,7 +104,15 @@ export async function startReceiver(
     });
   });
 
-  await new Promise<void>((resolve) => server.listen(0, opts.host ?? '127.0.0.1', resolve));
+  const host = opts.host ?? '127.0.0.1';
+  try {
+    await listen(server, host);
+  } catch (err) {
+    // A host without IPv6 (some container networks) refuses `::`; there 127.0.0.1 is the only loopback address
+    // a client can reach.
+    if (host !== '::' || !IPV6_UNAVAILABLE.has((err as NodeJS.ErrnoException).code ?? '')) throw err;
+    await listen(server, '127.0.0.1');
+  }
   const { port } = server.address() as AddressInfo;
 
   return {
