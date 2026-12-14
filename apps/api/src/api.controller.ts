@@ -142,11 +142,13 @@ export class ApiController {
 
   @Get('customers/:id/usage')
   async usage(@Req() req: TenantRequest, @Param('id') id: string, @Query('from') from: string, @Query('to') to: string) {
-    await this.customersService.get(req.tenantId, id);
-    if (!isInstant(from) || !isInstant(to) || instantMicros(from) >= instantMicros(to)) {
-      throw new BadRequestException('from and to must be RFC 3339 instants with an offset, from < to');
-    }
-    return this.events.usage(req.tenantId, id, from, to);
+    // The customer is checked first, in the same transaction: an unknown customer is not found whatever the range.
+    return this.customersService.withCustomer(req.tenantId, id, async (q) => {
+      if (!isInstant(from) || !isInstant(to) || instantMicros(from) >= instantMicros(to)) {
+        throw new BadRequestException('from and to must be RFC 3339 instants with an offset, from < to');
+      }
+      return this.events.usageIn(q, req.tenantId, id, from, to);
+    });
   }
 
   @Get('customers/:id/usage/daily')
@@ -156,11 +158,12 @@ export class ApiController {
     @Query('from') from: unknown,
     @Query('to') to: unknown,
   ) {
-    await this.customersService.get(req.tenantId, id);
-    if (!isDayRange(from, to)) {
-      throw new BadRequestException('from and to must be dates YYYY-MM-DD, from < to, at most 366 days apart');
-    }
-    return { days: await this.events.dailyUsage(req.tenantId, id, from as string, to as string) };
+    return this.customersService.withCustomer(req.tenantId, id, async (q) => {
+      if (!isDayRange(from, to)) {
+        throw new BadRequestException('from and to must be dates YYYY-MM-DD, from < to, at most 366 days apart');
+      }
+      return { days: await this.events.dailyUsageIn(q, req.tenantId, id, from as string, to as string) };
+    });
   }
 
   @Get('plans')

@@ -212,20 +212,27 @@ describe('tenant-scoped database access', () => {
 
     async function sessionSettings(
       url: string,
-    ): Promise<{ isolation: string; timeZone: string; statementTimeout: string; idleTimeout: string }> {
+    ): Promise<{ isolation: string; timeZone: string; statementTimeout: string; idleTimeout: string; jit: string }> {
       process.env[variable] = url;
       const pool = await connectFromEnv(variable, 1);
       try {
-        const { rows } = await pool.query<{ isolation: string; time_zone: string; statement: string; idle: string }>(
+        const { rows } = await pool.query<{
+          isolation: string;
+          time_zone: string;
+          statement: string;
+          idle: string;
+          jit: string;
+        }>(
           `SELECT current_setting('transaction_isolation') AS isolation, current_setting('TimeZone') AS time_zone,
                   current_setting('statement_timeout') AS statement,
-                  current_setting('idle_in_transaction_session_timeout') AS idle`,
+                  current_setting('idle_in_transaction_session_timeout') AS idle, current_setting('jit') AS jit`,
         );
         return {
           isolation: rows[0].isolation,
           timeZone: rows[0].time_zone,
           statementTimeout: rows[0].statement,
           idleTimeout: rows[0].idle,
+          jit: rows[0].jit,
         };
       } finally {
         await pool.end();
@@ -258,6 +265,19 @@ describe('tenant-scoped database access', () => {
     it('bound how long a statement runs and a transaction stays idle', async () => {
       const settings = await sessionSettings(roleUrl(db.name, 'app'));
       expect(settings).toMatchObject({ statementTimeout: '30s', idleTimeout: '1min' });
+    });
+
+    // Postgres compiles a plan with JIT once its estimate passes jit_above_cost, which the planner's estimates for large
+    // tables reach; for these short statements the compiling took longer than the running.
+    it('plan statements without JIT compilation', async () => {
+      expect(await sessionSettings(roleUrl(db.name, 'app'))).toMatchObject({ jit: 'off' });
+      expect(await sessionSettings(roleUrl(db.name, 'worker'))).toMatchObject({ jit: 'off' });
+    });
+
+    it('let the connection URL turn JIT back on', async () => {
+      const url = new URL(roleUrl(db.name, 'app'));
+      url.searchParams.set('options', '-c jit=on');
+      expect(await sessionSettings(url.toString())).toMatchObject({ jit: 'on' });
     });
 
     it('let the connection URL change the time limits but not the isolation level', async () => {

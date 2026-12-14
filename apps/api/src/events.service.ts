@@ -255,10 +255,11 @@ export class EventsService {
   }
 
   /**
-   * Usage per UTC day and meter for the days in [from, to), read from the daily aggregates only.
-   * `from` and `to` are dates written YYYY-MM-DD. Days without usage are left out.
+   * Usage per UTC day and meter for the days in [from, to), read from the daily aggregates only, inside the caller's
+   * transaction. `from` and `to` are dates written YYYY-MM-DD. Days without usage are left out.
    */
-  async dailyUsage(
+  async dailyUsageIn(
+    q: Queryable,
     tenantId: string,
     customerId: string,
     from: string,
@@ -266,16 +267,14 @@ export class EventsService {
   ): Promise<{ day: string; meter: string; quantity: DecimalString }[]> {
     // to_char keeps the day a fixed-format string: day::text follows the session DateStyle, and node-pg would turn
     // a raw date into a JS Date in the server's local time.
-    return this.db.withTenant(tenantId, async (q) => {
-      const { rows } = await q.query<{ day: string; meter: string; quantity: DecimalString }>(
-        `SELECT to_char(day, 'YYYY-MM-DD') AS day, meter, trim_scale(quantity)::text AS quantity
-           FROM usage_daily
-          WHERE tenant_id = $1 AND customer_id = $2 AND day >= $3::date AND day < $4::date
-          ORDER BY day, meter`,
-        [tenantId, customerId, from, to],
-      );
-      return rows;
-    });
+    const { rows } = await q.query<{ day: string; meter: string; quantity: DecimalString }>(
+      `SELECT to_char(day, 'YYYY-MM-DD') AS day, meter, trim_scale(quantity)::text AS quantity
+         FROM usage_daily
+        WHERE tenant_id = $1 AND customer_id = $2 AND day >= $3::date AND day < $4::date
+        ORDER BY day, meter`,
+      [tenantId, customerId, from, to],
+    );
+    return rows;
   }
 
   /** Same as `usage`, but runs inside the caller's transaction. */

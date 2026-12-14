@@ -26,6 +26,9 @@ SELECT relname AS object, pg_size_pretty(pg_relation_size(oid)) AS size FROM pg_
 
 SET ROLE meterflow_app;
 SELECT set_config('app.tenant_id', '00000000-0000-4000-8000-00000000a000', false);
+-- Service sessions plan without JIT (SERVICE_PLANNER, apps/api/src/db.ts), so these statements do too, except where a
+-- statement says otherwise.
+SET jit = off;
 
 PREPARE usage_q(uuid,uuid,timestamptz,timestamptz) AS SELECT meter, trim_scale(sum(quantity))::text AS quantity FROM (
          SELECT d.meter, d.quantity FROM usage_daily d
@@ -62,9 +65,12 @@ PREPARE usage_q_folded(uuid,uuid,timestamptz,timestamptz) AS SELECT meter, trim_
        ) u GROUP BY meter;
 
 \echo '== Q1a the earlier usage statement, edges as conditions that fold to false, for the same month'
+-- With JIT, as service sessions ran it then.
+SET jit = on;
 EXPLAIN (ANALYZE, BUFFERS)
 EXECUTE usage_q_folded('00000000-0000-4000-8000-00000000a000', md5('bench-acme-1')::uuid,
                        '2026-11-01T00:00:00Z', '2026-12-01T00:00:00Z');
+SET jit = off;
 
 \echo '== Q2 usage of one customer for a range with partial days'
 EXPLAIN (ANALYZE, BUFFERS, COSTS OFF)
@@ -120,6 +126,39 @@ SELECT customer_id, meter, to_char(day, 'YYYY-MM-DD') AS day,
     OR coalesce(d.event_count, 0) <> coalesce(r.event_count, 0)
  ORDER BY customer_id, meter, day;
 COMMIT;
+
+\echo '== Q5j the two reconciliation scans again with JIT, as service sessions ran them before jit = off'
+-- Costs on: Postgres prints the JIT compilation only then.
+SET jit = on;
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT e.customer_id, s.id AS subscription_id, e.meter, trim_scale(sum(e.quantity))::text AS quantity
+  FROM usage_events e
+  LEFT JOIN subscriptions s ON s.tenant_id = e.tenant_id AND s.customer_id = e.customer_id
+                           AND e.occurred_at >= s.started_at AND (s.ended_at IS NULL OR e.occurred_at < s.ended_at)
+ WHERE e.tenant_id = '00000000-0000-4000-8000-00000000a000'
+   AND e.occurred_at >= '2026-11-01T00:00:00Z' AND e.occurred_at < '2026-12-01T00:00:00Z'
+ GROUP BY 1, 2, 3;
+
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT customer_id, meter, to_char(day, 'YYYY-MM-DD') AS day,
+       trim_scale(coalesce(d.quantity, 0))::text AS aggregate, trim_scale(coalesce(r.quantity, 0))::text AS raw
+  FROM (SELECT customer_id, meter, day, quantity, event_count FROM usage_daily
+         WHERE tenant_id = '00000000-0000-4000-8000-00000000a000'
+           AND day >= ('2026-11-01T00:00:00Z'::timestamptz AT TIME ZONE 'UTC')::date
+           AND day < ('2026-12-01T00:00:00Z'::timestamptz AT TIME ZONE 'UTC')::date) d
+  FULL OUTER JOIN
+       (SELECT customer_id, meter, (occurred_at AT TIME ZONE 'UTC')::date AS day, sum(quantity) AS quantity,
+               count(*) AS event_count
+          FROM usage_events
+         WHERE tenant_id = '00000000-0000-4000-8000-00000000a000'
+           AND occurred_at >= '2026-11-01T00:00:00Z' AND occurred_at < '2026-12-01T00:00:00Z'
+         GROUP BY 1, 2, 3) r USING (customer_id, meter, day)
+ WHERE coalesce(d.quantity, 0) <> coalesce(r.quantity, 0)
+    OR coalesce(d.event_count, 0) <> coalesce(r.event_count, 0)
+ ORDER BY customer_id, meter, day;
+COMMIT;
+SET jit = off;
 
 \echo '== Q6 webhook claim of 20 deliveries, cap 5 per endpoint (rolled back)'
 -- The worker claims across tenants, with no tenant set.
