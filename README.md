@@ -18,10 +18,10 @@ What was built on top of the starter:
 
 Key numbers:
 
-- **22 starter defects**, each reproduced by a test that failed before its fix ([Found issues](#found-issues)), plus 5 [minor fixes](#minor-fixes).
+- **23 starter defects**, each reproduced by a test that failed before its fix ([Found issues](#found-issues)), plus 5 [minor fixes](#minor-fixes).
 - **Usage of one customer for a month** on 5,000,000 events: 73,110 buffers and 144.7 ms on the starter schema, 16 buffers and 0.16 ms now, as the API's role ([Performance](#performance)).
 - **Ingestion at 10,000 events per second**: the starter accepted 8,814 per second with p95 5,572 ms; now all 10,000 with p95 12.3 ms and p99 32.2 ms ([Load test](#load-test)).
-- **28 versioned SQL migrations** ([Database migrations](#database-migrations)).
+- **29 versioned SQL migrations** ([Database migrations](#database-migrations)).
 
 Where to look: [Found issues](#found-issues) · [Decisions](#decisions) (each opens with a short record) · [Guarantees](#guarantees) · [Flow](#flow) (transaction boundaries) · [Dependencies](#dependencies) · [Try it](#try-it) (the main path with curl).
 
@@ -123,6 +123,7 @@ Times were measured on a laptop on the bench data (5 million events; 1 million w
 | `0026_key_lookup_recent_use.sql` | Replaces the key lookup function so that it also says whether the key was used within the last minute. | | Keeps the old columns, so a running API keeps working. |
 | `0027_webhook_endpoint_disable.sql` | Lets an endpoint be disabled for good: `disabled_at`, the `cancelled` delivery status, a fan-out trigger that skips disabled endpoints and a limit that counts only enabled ones. | Replacing the status check reads every delivery once under a lock that holds back dispatching and the fan-out meanwhile (0.33 s for 1,000,000 deliveries). | |
 | `0028_customer_name_check.sql` | Holds the customer name rule of the API in the database. | Added `NOT VALID`, so the table is not read. | Names stored before it are kept. |
+| `0029_invoice_lines_by_invoice.sql` | Indexes invoice lines by invoice (found issue 23). | Blocks writes to `invoice_lines` while the index is built; the table holds a few lines per invoice. | |
 
 Stop the old API before `0003`, `0004`, `0006` and `0015`: they change tables the previous code writes.
 
@@ -459,7 +460,7 @@ Each decision opens with a short record – options considered, what was chosen,
 > **Limits:** reconciliation reads the month's events twice; `POST /v1/invoices/run` bills a tenant inside the request; ingestion queues at 20,000 events per second; tables only grow.
 
 - **Usage without scanning raw events – options considered:** summing raw events per query (the starter: 64,390 pages per customer-month at 5M events); a materialized view refreshed on a schedule (stale between refreshes, and a refresh rewrites everything); a background rollup (lags, and must itself be idempotent); daily aggregates kept by a trigger. **Chosen:** the statement-level trigger into `usage_daily` described under 3.3.1, plus an index by `(tenant_id, customer_id, occurred_at)` for the two partial days of a range (found issue 21). A customer-month reads 30 aggregate rows whatever the number of events; the result is exact and from one snapshot.
-- **Indexes – each one is used by a statement measured above:** `usage_events_customer_time_idx` (partial days, 0022), `usage_daily_pkey` (aggregates), the unique `(tenant_id, idempotency_key)` (idempotency, 0007), `webhook_deliveries_endpoint_queue_idx` (claim walks endpoints, 0024), `webhook_deliveries_due_idx` and `_leased_idx` (dispatch lag, dead sweep), `webhook_deliveries_dead_idx` (outbox gauge, 0025), `webhook_deliveries_status_idx` (delivery log). Rejected: an index by `(tenant_id, occurred_at)` for reconciliation (its two scans of a tenant-month take about 0.7 s without it, far below the 5 s at which it would pay for its write cost on every insert); covering columns on the event index (the partial days read a few dozen rows); BRIN on `occurred_at` (events of all tenants arrive interleaved, so a block range covers every tenant).
+- **Indexes – each one is used by a statement measured above:** `usage_events_customer_time_idx` (partial days, 0022), `usage_daily_pkey` (aggregates), `invoice_lines_invoice_idx` (an invoice's lines, 0029, see found issue 23), the unique `(tenant_id, idempotency_key)` (idempotency, 0007), `webhook_deliveries_endpoint_queue_idx` (claim walks endpoints, 0024), `webhook_deliveries_due_idx` and `_leased_idx` (dispatch lag, dead sweep), `webhook_deliveries_dead_idx` (outbox gauge, 0025), `webhook_deliveries_status_idx` (delivery log). Rejected: an index by `(tenant_id, occurred_at)` for reconciliation (its two scans of a tenant-month take about 0.7 s without it, far below the 5 s at which it would pay for its write cost on every insert); covering columns on the event index (the partial days read a few dozen rows); BRIN on `occurred_at` (events of all tenants arrive interleaved, so a block range covers every tenant).
 - **Partitioning – considered, not done.** Monthly partitions of `usage_events` would let reconciliation and a retention job read or drop one month instead of the table. But a unique index on a partitioned table must contain the partition key, so `(tenant_id, idempotency_key)` would only be unique within a month: two events with one key but timestamps in different months would both be stored instead of the second being answered `conflict`, and keeping the guarantee of 3.3.1 would need a separate table of keys written in the same transaction. At 5–8M events no measured query needs it.
 - **Ingestion throughput:** one statement per batch (`INSERT … SELECT unnest … ON CONFLICT DO NOTHING`), one aggregate update per batch, events sorted by key so concurrent batches lock in the same order. Measured: no errors and no lost or doubled event at 20,000 events per second; p95 12–20 ms up to 10,000.
 - **Time limits:** every API and worker session runs with `statement_timeout = 30s` and `idle_in_transaction_session_timeout = 60s` (connection options, so they hold whatever the server's defaults). A stuck statement, or one waiting that long for a lock, is cancelled; a transaction left idle is closed with its locks. Without them one hung query holding a month's billing lock would stall that tenant's ingestion of the month indefinitely. An HTTP request whose statement is cancelled gets 503 with `Retry-After: 1`; that statement's transaction rolled back, and every endpoint is safe to send again (a billing run may have issued the customers before it; a second run continues). A deployment can change both limits with `-c` options in the connection URL; the isolation level it cannot, nor the 1-minute idle limit a plan change sets for its own transaction. Migrations, run as the schema owner, are not limited.
@@ -648,7 +649,7 @@ Defects found in the starter code. Each one has a test that failed on the starte
 | Proration when terms change mid-period | 5 |
 | Webhook delivery: receiver failure, when delivery is recorded, signature check, allowed destinations | 6, 18, 19, 20 |
 | Secrets in logs, API responses and the interface | 11, 12 |
-| Query performance on large data | 21 |
+| Query performance on large data | 21, 23 |
 | Displaying untrusted data in the interface | 22 |
 | Tests that pass whatever the behaviour their name claims | 2, 8, 13 |
 
@@ -828,6 +829,14 @@ Defects found in the starter code. Each one has a test that failed on the starte
 - **Fix:** the name is rendered as a React text child, which React escapes. The lint rule `react/no-danger` is an error for the whole dashboard, so `dangerouslySetInnerHTML` cannot come back unnoticed.
 - **Alternatives considered:** sanitizing the HTML (for example with DOMPurify) – keeps an HTML surface where the product needs plain text, and a sanitizer bypass becomes a vulnerability; escaping names on the server when they are written – changes stored data and breaks every other consumer of the API, which would then show `&lt;img…`; refusing `<` and `>` in names – rejects legitimate names and does not protect any other tenant-entered field.
 
+### 23. An invoice's lines were found by reading every line of every tenant
+
+- **What:** the starter's `invoice_lines` had no index but its primary key, and `GET /v1/invoices/:id` read an invoice's lines with `WHERE invoice_id = $1`. The lines are still read that way – by tenant and invoice – by the invoice view, by the billing run each time it replaces a draft's lines, by an adjustment reading what was billed, by reconciliation, and by the database's own check that an issued invoice's total equals the sum of its lines (the trigger of migration 0011).
+- **Why it is dangerous:** every such statement read the whole table, the lines of all tenants, so its cost grew with every invoice ever written rather than with the invoice asked for, and a billing run paid it at least once per customer, twice when it issues (the draft's lines replaced, then the check of the total): a year of a tenant with 10,000 customers is about 360,000 lines, and on a copy of that size, measured by hand with `EXPLAIN ANALYZE`, one invoice's lines took 30.6 ms instead of 0.4 ms – at least 15 s more for every 500 customers of a run (task 3.2 names query performance on large data as a category).
+- **Reproduce:** `apps/api/test/integration/invoice-lines-performance.spec.ts` runs the service's statements under `EXPLAIN` as the application role next to 6,000 lines of 2,000 other invoices of two tenants: "reads an invoice's lines through an index, however many lines other invoices have" saw a sequential scan of `invoice_lines` touching 78 buffers to return one line, and "replaces a draft's lines on a rerun through an index" a sequential scan in the run's `DELETE`. The red test alone is commit `test(invoices): show invoice lines read by scanning every tenant's lines`.
+- **Fix:** migration `0029_invoice_lines_by_invoice.sql` adds the index `(tenant_id, invoice_id)`. The same read now touches 6 buffers, and the run's `DELETE` uses the index too.
+- **Alternatives considered:** an index on `invoice_id` alone (as selective, since ids are global, but `(tenant_id, invoice_id)` matches the composite foreign key to `invoices` and the tenant condition every query carries); keeping the lines inside the invoice row as JSON (a rewrite of the starter's model, and lines are queried by meter and kind); a covering index (the statements read whole lines, a few per invoice).
+
 ## Minor fixes
 
 Defects too small for their own entry above:
@@ -896,7 +905,7 @@ Collected from the limits of the decisions above.
 - Major upgrades to Next 15.5 or 16 (needs React 19) and NestJS 11: `npm audit` keeps reporting advisories fixed only there, none of them reachable in this code (see Dependencies). Next 14 gets no more fixes, so the dashboard should move before it uses Server Actions, the image optimizer or a shared cache. The `body-parser` override in the root `package.json` goes with the NestJS upgrade, which brings body-parser 2.
 
 **Would do differently**
-- Design the schema for its final shape from the start – daily aggregates, deliveries per endpoint with leases, document kinds – instead of reshaping the starter's tables migration by migration; many of the 28 migrations change earlier ones.
+- Design the schema for its final shape from the start – daily aggregates, deliveries per endpoint with leases, document kinds – instead of reshaping the starter's tables migration by migration; many of the 29 migrations change earlier ones.
 - Put a thin server-side layer with a session cookie in front of the API for the dashboard, so the API key never reaches JavaScript; the policy and the text-only rendering limit the exposure, they do not remove it.
 - Run billing and reconciliation as jobs from the beginning (a table of runs, claimed like deliveries), so the API never holds a request open for a whole tenant.
 - Load-test ingestion before settling on aggregates updated in the ingest transaction: the tail at high rates is the queue on shared aggregate rows (see Load test), and a table of deltas folded in by the worker is the way out if that matters more than aggregates being current when the events commit.
